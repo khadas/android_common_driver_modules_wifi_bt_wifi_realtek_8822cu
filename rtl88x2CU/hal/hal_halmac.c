@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- * Copyright(c) 2015 - 2022 Realtek Corporation.
+ * Copyright(c) 2015 - 2024 Realtek Corporation.
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of version 2 of the GNU General Public License as
@@ -2701,10 +2701,6 @@ int rtw_halmac_poweron(struct dvobj_priv *d)
 	struct halmac_api *api;
 	enum halmac_ret_status status;
 	int err = -1;
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-	struct registry_priv *regsty = dvobj_to_regsty(d);
-	u32 bw_type;
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
 #if defined(CONFIG_PCI_HCI) && defined(CONFIG_RTL8822B)
 	struct _ADAPTER *a;
 	u8 v8;
@@ -2740,16 +2736,6 @@ int rtw_halmac_poweron(struct dvobj_priv *d)
 		v8 = rtw_write8(a, addr, v8);
 	}
 #endif
-
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-	if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_10)
-		bw_type = HALMAC_BW_10;
-	else if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_5)
-		bw_type = HALMAC_BW_5;
-
-	if ((bw_type == HALMAC_BW_10) || (bw_type == HALMAC_BW_5))
-	api->halmac_set_hw_value(dvobj_to_halmac(d), HALMAC_HW_BANDWIDTH, &bw_type);
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
 
 	status = _power_switch(halmac, api, HALMAC_MAC_POWER_ON);
 	if (HALMAC_RET_PWR_UNCHANGE == status) {
@@ -3274,13 +3260,6 @@ static void _debug_dlfw_fail(struct dvobj_priv *d)
 	RTW_PRINT("======= SDIO CCCR REG =======\n");
 	sd_f0_reg_dump(NULL, a);
 #endif /* CONFIG_SDIO_HCI */
-
-	/* read 0x80 after 10 secs */
-	rtw_msleep_os(10000);
-	addr = 0x80;
-	v32 = rtw_read16(a, addr);
-	RTW_PRINT("%s: 0x%X = 0x%04x (after 10 secs)\n",
-		  __FUNCTION__, addr, v32);
 }
 
 static enum halmac_ret_status _enter_cpu_sleep_mode(struct dvobj_priv *d)
@@ -4359,13 +4338,16 @@ int rtw_halmac_read_physical_efuse_map(struct dvobj_priv *d, u8 *map, u32 size)
 	return 0;
 }
 
+/*
+ * Return 0 for success and otherwise fail.
+ */
 int rtw_halmac_read_physical_efuse(struct dvobj_priv *d, u32 offset, u32 cnt, u8 *data)
 {
 	struct halmac_adapter *mac;
 	struct halmac_api *api;
 	enum halmac_ret_status status;
 	u8 v;
-	u32 i;
+	u32 i, n;
 	u8 *efuse = NULL;
 	u32 size = 0;
 	int err = 0;
@@ -4378,25 +4360,49 @@ int rtw_halmac_read_physical_efuse(struct dvobj_priv *d, u32 offset, u32 cnt, u8
 		for (i = 0; i < cnt; i++) {
 			status = api->halmac_read_efuse(mac, offset + i, &v);
 			if (HALMAC_RET_SUCCESS != status)
-				return -1;
+				return -EPERM;
 			data[i] = v;
 		}
 	} else {
 		err = rtw_halmac_get_physical_efuse_size(d, &size);
 		if (err)
-			return -1;
+			return -EPERM;
 
-		efuse = rtw_zmalloc(size);
-		if (!efuse)
-			return -1;
+		/* General eFuse area */
+		if (offset < size) {
+			n = cnt;
+			if ((offset + n) > size)
+				n = size - offset;
 
-		err = rtw_halmac_read_physical_efuse_map(d, efuse, size);
-		if (err)
-			err = -1;
-		else
-			_rtw_memcpy(data, efuse + offset, cnt);
+			efuse = rtw_zmalloc(size);
+			if (!efuse)
+				return -ENOMEM;
 
-		rtw_mfree(efuse, size);
+			err = rtw_halmac_read_physical_efuse_map(d, efuse, size);
+			if (err) {
+				err = -EPERM;
+				cnt = 0;
+			} else {
+				_rtw_memcpy(data, efuse + offset, n);
+				cnt -= n;
+			}
+			rtw_mfree(efuse, size);
+
+			if (!cnt)
+				return err;
+
+			offset += n;
+			data += n;
+		}
+
+		/* Extra eFuse area */
+		if (cnt) {
+			status = api->halmac_read_wifi_phy_efuse(mac, offset, cnt, data);
+			if (HALMAC_RET_EFUSE_SIZE_INCORRECT == status)
+				return -EINVAL;
+			if (HALMAC_RET_SUCCESS != status)
+				return -EPERM;
+		}
 	}
 
 	return err;
@@ -5436,13 +5442,13 @@ static int _halmac_scanoffload(struct dvobj_priv *d, u32 enable, u8 nlo,
 		cs_option.switch_en = 1;
 		cs_option.dest_ch_en = 1;
 		cs_option.absolute_time_en = 0;
-		cs_option.dest_ch = 1;
+		cs_option.dest_ch = pmlmeext->cur_channel;
 
 		cs_option.normal_period = 5;
 		cs_option.normal_period_sel = 0;
 		cs_option.normal_cycle = 10;
 
-		cs_option.phase_2_period = 1;
+		cs_option.phase_2_period = 12;
 		cs_option.phase_2_period_sel = 1;
 
 		/* nlo is for wow fw,  1: no c2h response */
@@ -6015,3 +6021,29 @@ int rtw_halmac_set_gpio(struct dvobj_priv *d, u8 gpio_id, u8 gpio_enable, u8 gpi
 }
 #endif
 #endif
+
+#ifdef CONFIG_HALMAC_RS
+/* RS HALMAC doesn't support halmac_cmd() yet. */
+int rtw_halmac_cmd(struct dvobj_priv *d, char *input, u32 in_len,
+		   char *output, u32 out_len)
+{
+	snprintf(output, out_len, "HALMAC_RET_NOT_SUPPORT: \"%s\"", input);
+	return -1;
+}
+#else /* !CONFIG_HALMAC_RS */
+int rtw_halmac_cmd(struct dvobj_priv *d, char *input, u32 in_len,
+		   char *output, u32 out_len)
+{
+	struct halmac_adapter *halmac;
+	enum halmac_ret_status status;
+
+
+	halmac = dvobj_to_halmac(d);
+	status = halmac_cmd(halmac, input, in_len, 1, output, out_len);
+	if (status != HALMAC_RET_SUCCESS) {
+		return -1;
+	}
+
+	return 0;
+}
+#endif /* !CONFIG_HALMAC_RS */

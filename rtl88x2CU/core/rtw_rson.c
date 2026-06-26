@@ -394,6 +394,7 @@ void rtw_rson_show_survey_info(void *sel, _adapter *padapter)
 	struct rtw_rson_struct  rson_data;
 	s16 rson_score;
 	u16  index = 0;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	RTW_PRINT_SEL(sel, "%5s  %-17s  %3s  %5s %14s  %10s  %-3s  %5s %32s\n", "index", "bssid", "ch", "id", "hop_cnt", "loading", "RSSI", "score", "ssid");
 
@@ -413,9 +414,9 @@ void rtw_rson_show_survey_info(void *sel, _adapter *padapter)
 		rson_score = 0;
 		if (rtw_get_rson_struct(&(pnetwork->network), &rson_data) == _TRUE)
 			rson_score = rtw_cal_rson_score(&rson_data, pnetwork->network.Rssi);
-		RTW_PRINT_SEL(sel, "%5d  "MAC_FMT" %3d  0x%08x %6d %10d   %6d %6d   %32s\n",
+		RTW_PRINT_SEL(sel, "%5d  %s %3d  0x%08x %6d %10d   %6d %6d   %32s\n",
 			      ++index,
-			      MAC_ARG(pnetwork->network.MacAddress),
+			       get_macaddr_str(mac_addr_str, sel, pnetwork->network.MacAddress),
 			      pnetwork->network.Configuration.DSConfig,
 			      rson_data.id,
 			      rson_data.hopcnt,

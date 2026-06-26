@@ -48,7 +48,7 @@ void rm_timer_callback(void *data)
 		ATOMIC_DEC(&(pclock->counter));
 
 		if (ATOMIC_READ(&(pclock->counter)) == 0)
-			rm_post_event(pclock->prm->psta->padapter,
+			rm_post_event(pclock->prm->adapter,
 				pclock->prm->rmid, prmpriv->clock[i].evid);
 	}
 	_set_timer(&prmpriv->rm_timer, CLOCK_UNIT);
@@ -72,7 +72,7 @@ int rtw_init_rm(_adapter *padapter)
 		| BIT(RM_BCN_PASSIVE_MEAS_CAP_EN)
 		| BIT(RM_BCN_ACTIVE_MEAS_CAP_EN)
 		| BIT(RM_BCN_TABLE_MEAS_CAP_EN)
-		/*| BIT(RM_BCN_MEAS_REP_COND_CAP_EN)*/;
+		| BIT(RM_BCN_MEAS_REP_COND_CAP_EN);
 
 	/* bit  8-15 */
 	prmpriv->rm_en_cap_def[1] = 0
@@ -517,7 +517,7 @@ static int rm_issue_meas_req(struct rm_obj *prm)
 
 static int rm_state_idle(struct rm_obj *prm, enum RM_EV_ID evid)
 {
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	u8 val8;
 	u32 val32;
 
@@ -617,7 +617,7 @@ static int rm_state_idle(struct rm_obj *prm, enum RM_EV_ID evid)
 /* we do the measuring */
 static int rm_state_do_meas(struct rm_obj *prm, enum RM_EV_ID evid)
 {
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	u8 val8;
 	u64 val64;
 
@@ -920,7 +920,7 @@ static int rm_state_end(struct rm_obj *prm, enum RM_EV_ID evid)
 {
 	switch (evid) {
 	case RM_EV_state_in:
-		_rm_post_event(prm->psta->padapter, prm->rmid, RM_EV_state_out);
+		_rm_post_event(prm->adapter, prm->rmid, RM_EV_state_out);
 		break;
 
 	case RM_EV_cancel:
@@ -991,7 +991,7 @@ static void rm_state_initial(struct rm_obj *prm)
 	RTW_INFO("RM: rmid=%x %-18s -> %s\n",prm->rmid,
 		"new measurement", rm_fsm[prm->state].name);
 
-	rm_post_event(prm->psta->padapter, prm->rmid, RM_EV_state_in);
+	rm_post_event(prm->adapter, prm->rmid, RM_EV_state_in);
 }
 
 static void rm_state_run(struct rm_obj *prm, enum RM_EV_ID evid)

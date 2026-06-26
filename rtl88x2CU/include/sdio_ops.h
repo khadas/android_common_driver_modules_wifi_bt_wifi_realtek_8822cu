@@ -25,6 +25,17 @@
 #include <sdio_ops_linux.h>
 #endif
 
+#ifdef CONFIG_RTW_IO_RECORDS
+void rtw_sdio_records_dump_title(void *sel, bool tab);
+void rtw_sdio_records_dump_value_by_seq(void *sel, bool tab, size_t seq);
+void rtw_sdio_records_summary_dump(void *sel);
+void rtw_sdio_records_claim_and_enable(struct dvobj_priv *d, bool enable);
+#define _io_records_dump_title(sel, tab) rtw_sdio_records_dump_title(sel, tab)
+#define _io_records_dump_value_by_seq(sel, tab, seq) rtw_sdio_records_dump_value_by_seq(sel, tab, seq)
+#define _io_records_summary_dump(sel) rtw_sdio_records_summary_dump(sel)
+#define _io_records_claim_and_enable(d, enable) rtw_sdio_records_claim_and_enable(d, enable)
+#endif /* CONFIG_RTW_IO_RECORDS */
+
 extern void sdio_set_intf_ops(_adapter *padapter, struct _io_ops *pops);
 void dump_sdio_card_info(void *sel, struct dvobj_priv *dvobj);
 
@@ -44,9 +55,6 @@ extern s32 _sdio_local_read(PADAPTER padapter, u32 addr, u32 cnt, u8 *pbuf);
 extern s32 sdio_local_read(PADAPTER padapter, u32 addr, u32 cnt, u8 *pbuf);
 extern s32 _sdio_local_write(PADAPTER padapter, u32 addr, u32 cnt, u8 *pbuf);
 extern s32 sdio_local_write(PADAPTER padapter, u32 addr, u32 cnt, u8 *pbuf);
-
-u32 _sdio_read32(PADAPTER padapter, u32 addr);
-s32 _sdio_write32(PADAPTER padapter, u32 addr, u32 val);
 
 extern void sd_int_hdl(PADAPTER padapter);
 extern u8 CheckIPSStatus(PADAPTER padapter);

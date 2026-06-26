@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- * Copyright(c) 2015 - 2017 Realtek Corporation.
+ * Copyright(c) 2015 - 2024 Realtek Corporation.
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of version 2 of the GNU General Public License as
@@ -387,45 +387,28 @@ C2HTxRPTHandler_8822c(
 		u8			CmdLen
 )
 {
-	_irqL	 irqL;
-	/* u8 macid = 0; */
-	/* u8 IniRate = 0; */
-	u16 TxOK = 0, TxFail = 0;
-	struct sta_priv	*pstapriv = &(GET_PRIMARY_ADAPTER(Adapter))->stapriv, *pstapriv_original = NULL;
-	u8 TxOK0 = 0, TxOK1 = 0;
-	u8 TxFail0 = 0, TxFail1 = 0;
-	struct sta_info *psta = NULL;
-	PADAPTER	adapter_ognl = NULL;
+	struct sta_info *psta = rtw_tx_stat_get_ongoing_sta(Adapter, false);
 
-	if(!pstapriv->gotc2h) {
-		RTW_WARN("%s,%d: No gotc2h!\n", __FUNCTION__, __LINE__);
-		return;
+	if (psta) {
+		/* u8 macid = 0; */
+		/* u8 IniRate = 0; */
+		u16 TxOK = 0, TxFail = 0;
+		u8 TxOK0 = 0, TxOK1 = 0;
+		u8 TxFail0 = 0, TxFail1 = 0;
+
+		/* macid = C2H_AP_REQ_TXRPT_GET_STA1_MACID(CmdBuf); */
+		TxOK0 = C2H_AP_REQ_TXRPT_GET_TX_OK1_0(CmdBuf);
+		TxOK1 = C2H_AP_REQ_TXRPT_GET_TX_OK1_1(CmdBuf);
+		TxOK = (TxOK1 << 8) | TxOK0;
+		TxFail0 = C2H_AP_REQ_TXRPT_GET_TX_FAIL1_0(CmdBuf);
+		TxFail1 = C2H_AP_REQ_TXRPT_GET_TX_FAIL1_1(CmdBuf);
+		TxFail = (TxFail1 << 8) | TxFail0;
+		/* IniRate = C2H_AP_REQ_TXRPT_GET_INITIAL_RATE1(CmdBuf); */
+
+		psta->sta_stats.tx_ok_cnt = TxOK;
+		psta->sta_stats.tx_fail_cnt = TxFail;
+		psta->sta_stats.tx_fail_cnt_sum += TxFail;
 	}
-	
-	adapter_ognl = rtw_get_iface_by_id(GET_PRIMARY_ADAPTER(Adapter), pstapriv->c2h_adapter_id);
-	if(!adapter_ognl) {
-		RTW_WARN("%s: No adapter!\n", __FUNCTION__);
-		return;
-	}
-
-	psta = rtw_get_stainfo(&adapter_ognl->stapriv, pstapriv->c2h_sta_mac);
-	if (!psta) {
-		RTW_WARN("%s: No corresponding sta_info!\n", __FUNCTION__);
-		return;
-	}
-
-	/* macid = C2H_AP_REQ_TXRPT_GET_STA1_MACID(CmdBuf); */
-	TxOK0 = C2H_AP_REQ_TXRPT_GET_TX_OK1_0(CmdBuf);
-	TxOK1 = C2H_AP_REQ_TXRPT_GET_TX_OK1_1(CmdBuf);
-	TxOK = (TxOK1 << 8) | TxOK0;
-	TxFail0 = C2H_AP_REQ_TXRPT_GET_TX_FAIL1_0(CmdBuf);
-	TxFail1 = C2H_AP_REQ_TXRPT_GET_TX_FAIL1_1(CmdBuf);
-	TxFail = (TxFail1 << 8) | TxFail0;
-	/* IniRate = C2H_AP_REQ_TXRPT_GET_INITIAL_RATE1(CmdBuf); */
-
-	psta->sta_stats.tx_ok_cnt = TxOK;
-	psta->sta_stats.tx_fail_cnt = TxFail;
-	psta->sta_stats.tx_fail_cnt_sum += TxFail;
 }
 
 static void
@@ -435,36 +418,14 @@ C2HSPC_STAT_8822c(
 		u8			CmdLen
 )
 {
-	_irqL	 irqL;
-	struct sta_priv *pstapriv = &(GET_PRIMARY_ADAPTER(Adapter))->stapriv;
-	struct sta_info *psta = NULL;
-	struct sta_info *pbcmc_stainfo = rtw_get_bcmc_stainfo(Adapter);
-	_list	*plist, *phead;
-	u8 idx = C2H_SPECIAL_STATISTICS_GET_STATISTICS_IDX(CmdBuf);
-	PADAPTER	adapter_ognl = NULL;
+	struct sta_info *psta = rtw_tx_stat_get_ongoing_sta(Adapter, true);
 
-	if(!pstapriv->gotc2h) {
-		RTW_WARN("%s, %d: No gotc2h!\n", __FUNCTION__, __LINE__);
-		return;
-	}
-	
-	adapter_ognl = rtw_get_iface_by_id(GET_PRIMARY_ADAPTER(Adapter), pstapriv->c2h_adapter_id);
-	if(!adapter_ognl) {
-		RTW_WARN("%s: No adapter!\n", __FUNCTION__);
-		return;
-	}
+	if (psta) {
+		u8 idx = C2H_SPECIAL_STATISTICS_GET_STATISTICS_IDX(CmdBuf);
 
-	psta = rtw_get_stainfo(&adapter_ognl->stapriv, pstapriv->c2h_sta_mac);
-	if (!psta) {
-		RTW_WARN("%s: No corresponding sta_info!\n", __FUNCTION__);
-		return;
+		psta->sta_stats.tx_retry_cnt = (C2H_SPECIAL_STATISTICS_GET_DATA3(CmdBuf) << 8) | C2H_SPECIAL_STATISTICS_GET_DATA2(CmdBuf);
+		psta->sta_stats.tx_retry_cnt_sum += psta->sta_stats.tx_retry_cnt;
 	}
-	psta->sta_stats.tx_retry_cnt = (C2H_SPECIAL_STATISTICS_GET_DATA3(CmdBuf) << 8) | C2H_SPECIAL_STATISTICS_GET_DATA2(CmdBuf);
-	psta->sta_stats.tx_retry_cnt_sum += psta->sta_stats.tx_retry_cnt;
-
-	enter_critical_bh(&pstapriv->tx_rpt_lock);
-	rtw_sctx_done(&pstapriv->gotc2h);
-	exit_critical_bh(&pstapriv->tx_rpt_lock);
 }
 #ifdef CONFIG_FW_HANDLE_TXBCN
 #define C2H_SUB_CMD_ID_FW_TBTT_RPT  0X23
@@ -527,13 +488,8 @@ static void process_c2h_event(PADAPTER adapter, u8 *c2h, u32 size)
 	pc2h_data = c2h + desc_size;
 	c2h_len = size - desc_size;
 
-	if (c2h_len >= 4) {
-		id = C2H_GET_CMD_ID(pc2h_data);
-		seq = C2H_GET_SEQ(pc2h_data);
-	} else {
-		id = C2H_GET_CMD_ID_1BYTE(pc2h_data);
-		seq = C2H_GET_SEQ_1BYTE(pc2h_data);
-	}
+	id = C2H_GET_CMD_ID(pc2h_data);
+	seq = C2H_GET_SEQ(pc2h_data);
 
 	/* shift 2 byte to remove cmd id & seq */
 	pc2h_payload = pc2h_data + 2;

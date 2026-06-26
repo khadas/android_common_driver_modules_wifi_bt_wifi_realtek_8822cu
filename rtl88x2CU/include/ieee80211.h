@@ -342,7 +342,7 @@ typedef struct ieee_param {
 		struct {
 			u32 len;
 			u8 reserved[32];
-			u8 data[];
+			u8 data[0];
 		} wpa_ie;
 		struct {
 			int command;
@@ -355,7 +355,7 @@ typedef struct ieee_param {
 			u8 idx;
 			u8 seq[8]; /* sequence counter (set: RX, get: TX) */
 			u16 key_len;
-			u8 key[];
+			u8 key[0];
 		} crypt;
 #ifdef CONFIG_AP_MODE
 		struct {
@@ -367,7 +367,7 @@ typedef struct ieee_param {
 		} add_sta;
 		struct {
 			u8	reserved[2];/* for set max_num_sta */
-			u8	buf[];
+			u8	buf[0];
 		} bcn_ie;
 #endif
 
@@ -709,6 +709,7 @@ struct ieee80211_snap_hdr {
 #define WLAN_REASON_MAC_EXISTS_IN_MBSS 64
 #define WLAN_REASON_MESH_CHAN_REGULATORY 65
 #define WLAN_REASON_MESH_CHAN 66
+#define WLAN_REASON_REGU_FORBID 65530
 #define WLAN_REASON_SA_QUERY_TIMEOUT 65532
 #define WLAN_REASON_ACTIVE_ROAM 65533
 #define WLAN_REASON_JOIN_WRONG_CHANNEL       65534
@@ -747,6 +748,7 @@ struct ieee80211_snap_hdr {
 #define WLAN_EID_HT_CAP 45
 #define WLAN_EID_RSN 48
 #define WLAN_EID_EXT_SUPP_RATES 50
+#define WLAN_EID_AP_CHANNEL_RPT 51
 #define WLAN_EID_MOBILITY_DOMAIN 54
 #define WLAN_EID_FAST_BSS_TRANSITION 55
 #define WLAN_EID_TIMEOUT_INTERVAL 56
@@ -772,12 +774,20 @@ struct ieee80211_snap_hdr {
 #define WLAN_EID_GENERIC (WLAN_EID_VENDOR_SPECIFIC)
 #define WLAN_EID_VHT_CAPABILITY 191
 #define WLAN_EID_VHT_OPERATION 192
-#define WLAN_EID_WIDE_BANDWIDTH_CHANNEL_SWITCH 194
+#define WLAN_EID_VHT_WIDE_BW_CHSWITCH 194
+#define WLAN_EID_TX_POWER_ENVELOPE 195
 #define WLAN_EID_CHANNEL_SWITCH_WRAPPER 196
 #define WLAN_EID_VHT_OP_MODE_NOTIFY 199
 #define WLAN_EID_RSNX 244
 #define WLAN_EID_EXTENSION 255
 #define WLAN_EID_EXT_OWE_DH_PARAM 32
+
+/* EID Extension */
+#define WLAN_EID_EXTENSION_HE_CAPABILITY	35
+#define WLAN_EID_EXTENSION_HE_OPERATION	36
+#define WLAN_EID_EXTENSION_HE_MU_EDCA	38
+#define WLAN_EID_EXT_NON_INHERITANCE 56
+#define WLAN_EID_EXT_HE_6G_CAP 59
 
 #define WLAN_EID_EXT_CAP_MAX_LEN 10
 #define WLAN_EID_CSA_IE_LEN 3
@@ -1400,8 +1410,15 @@ enum ieee80211_state {
 
 #define DEFAULT_MAX_SCAN_AGE (15 * HZ)
 #define DEFAULT_FTS 2346
+
+#ifdef CONFIG_RTW_HIDDEN_MAC_ADDR
+#define MAC_FMT "%02x:%02x:%02x:xx:xx:xx"
+#define MAC_ARG(x) ((u8 *)(x))[0], ((u8 *)(x))[1], ((u8 *)(x))[2]
+#else
 #define MAC_FMT "%02x:%02x:%02x:%02x:%02x:%02x"
 #define MAC_ARG(x) ((u8 *)(x))[0], ((u8 *)(x))[1], ((u8 *)(x))[2], ((u8 *)(x))[3], ((u8 *)(x))[4], ((u8 *)(x))[5]
+#endif /* CONFIG_RTW_HIDDEN_MAC_ADDR */
+
 #define MAC_SFMT "%02hhx:%02hhx:%02hhx:%02hhx:%02hhx:%02hhx"
 #define MAC_SARG(x) ((u8*)(x)),((u8*)(x)) + 1,((u8*)(x)) + 2,((u8*)(x)) + 3,((u8*)(x)) + 4,((u8*)(x)) + 5
 #define IP_FMT "%d.%d.%d.%d"
@@ -1868,13 +1885,19 @@ struct rtw_ieee802_11_elems {
 	u8 *tbtx_cap;
 	u8 tbtx_cap_len;
 #endif
+	u8 *ap_channel_rpt;
+	u8 ap_channel_rpt_len;
+	u8 *country_info;
+	u8 country_info_len;
 #ifdef CONFIG_STA_MULTIPLE_BSSID
-	u8 *mbssid;
+	u8 *mbssid; /* possible multiple ie, used for checking existence */
 	u8 mbssid_len;
 
 	/* exist in nontransmitted bssid profile */
 	u8 *non_tx_bssid_cap;
 	u8 non_tx_bssid_cap_len;
+	u8 *non_inheritance;
+	u8 non_inheritance_len;
 #endif
 };
 
@@ -1885,18 +1908,20 @@ ParseRes rtw_ieee802_11_parse_elems(u8 *start, uint len,
 				int show_errors);
 
 #ifdef CONFIG_STA_MULTIPLE_BSSID
-ParseRes rtw_ieee802_11_override_elems_by_mbssid(
-	u8 *mbssid_ie, uint mbssid_ie_len, u8 mbssid_idx, struct rtw_ieee802_11_elems *elems
-	, int show_errors);
+ParseRes rtw_ieee802_11_override_elems_by_mbssid(u8 *start, uint len
+	, u8 tgt_mbssid_idx, struct rtw_ieee802_11_elems *elems, int show_errors);
 #endif
 
 u8 *rtw_set_fixed_ie(unsigned char *pbuf, unsigned int len, unsigned char *source, unsigned int *frlen);
 u8 *rtw_set_ie(u8 *pbuf, sint index, uint len, const u8 *source, uint *frlen);
 
 enum secondary_ch_offset {
-	SCN = 0, /* no secondary channel */
-	SCA = 1, /* secondary channel above */
-	SCB = 3,  /* secondary channel below */
+	IEEE80211_SCN = 0, /* no secondary channel */
+	IEEE80211_SCA = 1, /* the secondary channel is above the primary channel */
+	IEEE80211_SCB = 3,  /* the secondary channel is below the primary channel */
+	SCN = IEEE80211_SCN,
+	SCA = IEEE80211_SCA,
+	SCB = IEEE80211_SCB,
 };
 u8 secondary_ch_offset_to_hal_ch_offset(u8 ch_offset);
 u8 hal_ch_offset_to_secondary_ch_offset(u8 ch_offset);
@@ -1906,13 +1931,18 @@ void rtw_bss_ex_set_tpc_report(WLAN_BSSID_EX *bss, u8 tx_power, u8 link_margin);
 
 u8 *rtw_set_ie_ch_switch(u8 *buf, u32 *buf_len, u8 ch_switch_mode, u8 new_ch, u8 ch_switch_cnt);
 u8 *rtw_set_ie_secondary_ch_offset(u8 *buf, u32 *buf_len, u8 secondary_ch_offset);
+u8 *rtw_set_ie_wide_bw_ch_switch(u8 *buf, u32 *buf_len,
+	u8 ch_width, u8 seg_0, u8 seg_1);
 u8 *rtw_set_ie_mesh_ch_switch_parm(u8 *buf, u32 *buf_len, u8 ttl, u8 flags, u16 reason, u16 precedence);
 
 u8 *rtw_get_ie(const u8 *pbuf, sint index, sint *len, sint limit);
+u8 *rtw_get_ext_ie(const u8 *pbuf, sint ext_id, sint *len, sint limit);
 u8 rtw_update_rate_bymode(WLAN_BSSID_EX *pbss_network, u32 mode);
 
 u8 *rtw_get_ie_ex(const u8 *in_ie, uint in_len, u8 eid, const u8 *oui, u8 oui_len, u8 *ie, uint *ielen);
 u8 rtw_ies_update_ie(u8 *ies, uint *ies_len, uint ies_offset, u8 eid, const u8 *content, u8 content_len);
+u8 rtw_ies_add_ie(u8 *ies, uint *ies_len, uint ies_offset, u8 eid,
+		  const u8 *content, u8 content_len);
 int rtw_ies_remove_ie(u8 *ies, uint *ies_len, uint offset, u8 eid, u8 *oui, u8 oui_len);
 
 void rtw_set_supported_rate(u8 *SupportedRates, uint mode) ;
@@ -1997,9 +2027,15 @@ void dump_ht_cap_ie_content(void *sel, const u8 *buf, u32 buf_len);
 void dump_wps_ie(void *sel, const u8 *ie, u32 ie_len);
 #endif	/*	CONFIG_RTW_DEBUG	*/
 
-RTW_FUNC_2G_5G_ONLY void rtw_ies_get_chbw(u8 *ies, int ies_len, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht);
+u8 *rtw_ies_get_he_6g_op_info_ie(u8 *ies, int ies_len);
 
-void rtw_bss_get_chbw(WLAN_BSSID_EX *bss, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht);
+RTW_FUNC_2G_5G_ONLY void rtw_ies_get_chbw(u8 *ies, int ies_len, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht);
+RTW_FUNC_2G_5G_ONLY void rtw_bss_get_chbw(WLAN_BSSID_EX *bss, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht);
+#define rtw_bss_get_bchbw(bss, band, ch, bw, offset, ht, vht, he, eht) ({ \
+		rtw_bss_get_chbw(bss, ch, bw, offset, ht, vht); \
+		if (band) \
+			*band = *ch != 0 ? (rtw_is_2g_ch(*ch) ? BAND_ON_24G : BAND_ON_5G) : BAND_MAX; \
+	})
 
 #ifdef CONFIG_P2P
 u32 rtw_get_p2p_merged_ies_len(u8 *in_ie, u32 in_len);
@@ -2078,5 +2114,27 @@ int wifirate2_ratetbl_inx(unsigned char rate);
 /* For amsdu mode. */
 /*void rtw_set_spp_amsdu_mode(u8 mode, u8 *rsn_ie, int rsn_ie_len); */
 u8 rtw_check_amsdu_disable(u8 mode, u8 spp_opt);
+char *get_macaddr_str(char *str, void *sel, const u8 *addr);
+
+/* Transmit Power Envelop element */
+#define TPE_ELE_MAX_TXPWR_INTP_L_EIRP		0 /* Local EIRP */
+#define TPE_ELE_MAX_TXPWR_INTP_L_EIRP_PSD	1 /* Local EIRP PSD (power spectral density) */
+#define TPE_ELE_MAX_TXPWR_INTP_RC_EIRP		2 /* Regulatory client EIRP */
+#define TPE_ELE_MAX_TXPWR_INTP_RC_EIRP_PSD	3 /* Regulatory client EIRP PSD */
+#define TPE_ELE_MAX_TXPWR_INTP_NUM		4
+
+#define TPE_ELE_MAX_TXPWR_CATE_DEF	0
+#define TPE_ELE_MAX_TXPWR_CATE_SUB	1 /* subordinate device */
+#define TPE_ELE_MAX_TXPWR_CATE_NUM	2
+
+#define SET_TPE_ELE_MAX_TXPWR_CNT(_pEleStart, _val)	SET_BITS_TO_LE_1BYTE(_pEleStart, 0, 3, _val)
+#define SET_TPE_ELE_MAX_TXPWR_INTP(_pEleStart, _val)	SET_BITS_TO_LE_1BYTE(_pEleStart, 3, 3, _val)
+#define SET_TPE_ELE_MAX_TXPWR_CATE(_pEleStart, _val)	SET_BITS_TO_LE_1BYTE(_pEleStart, 6, 2, _val)
+#define SET_TPE_ELE_MAX_TXPWR_VAL(_pEleStart, i, _val)	SET_BITS_TO_LE_1BYTE((_pEleStart) + 1 + i, 0, 8, _val)
+
+#define GET_TPE_ELE_MAX_TXPWR_CNT(_pEleStart)		LE_BITS_TO_1BYTE(_pEleStart, 0, 3)
+#define GET_TPE_ELE_MAX_TXPWR_INTP(_pEleStart)		LE_BITS_TO_1BYTE(_pEleStart, 3, 3)
+#define GET_TPE_ELE_MAX_TXPWR_CATE(_pEleStart)		LE_BITS_TO_1BYTE(_pEleStart, 6, 2)
+#define GET_TPE_ELE_MAX_TXPWR_VAL(_pEleStart, i)	LE_BITS_TO_1BYTE((_pEleStart) + 1 + i, 0, 8)
 
 #endif /* IEEE80211_H */

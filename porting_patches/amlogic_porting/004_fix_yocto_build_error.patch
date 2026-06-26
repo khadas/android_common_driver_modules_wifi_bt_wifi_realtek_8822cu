@@ -1,0 +1,51 @@
+diff --git a/rtl88x2CU/Makefile b/rtl88x2CU/Makefile
+index ce77821..4d50d0b 100755
+--- a/rtl88x2CU/Makefile
++++ b/rtl88x2CU/Makefile
+@@ -12,6 +12,7 @@ EXTRA_CFLAGS += -Wno-expansion-to-defined
+ #EXTRA_CFLAGS += -Wno-unused-value
+ EXTRA_CFLAGS += -Wno-unused-label
+ EXTRA_CFLAGS += -Wno-array-bounds
++EXTRA_CFLAGS += -Wno-incompatible-pointer-types
+ #EXTRA_CFLAGS += -Wno-unused-parameter
+ #EXTRA_CFLAGS += -Wno-unused-function
+ #EXTRA_CFLAGS += -Wno-unused
+diff --git a/rtl88x2CU/include/drv_conf.h b/rtl88x2CU/include/drv_conf.h
+index 4b1a4cd..e9a6585 100755
+--- a/rtl88x2CU/include/drv_conf.h
++++ b/rtl88x2CU/include/drv_conf.h
+@@ -85,7 +85,7 @@
+ /* Default enable single wiphy if driver ver >= 5.9 */
+ #define RTW_SINGLE_WIPHY
+ 
+-#if (defined(__ANDROID_COMMON_KERNEL__) && !defined(CONFIG_RTW_ANDROID))
++#if (defined(CONFIG_AMLOGIC_KERNEL_VERSION) && !defined(CONFIG_RTW_ANDROID))
+ 	#error "Set CONFIG_RTW_ANDROID in Makefile while build with Android Common Kernel!!"
+ #endif
+ 
+diff --git a/rtl88x2CU/include/osdep_service_linux.h b/rtl88x2CU/include/osdep_service_linux.h
+index 2809190..528e849 100755
+--- a/rtl88x2CU/include/osdep_service_linux.h
++++ b/rtl88x2CU/include/osdep_service_linux.h
+@@ -159,7 +159,7 @@
+  * refs/heads/common-android13-5.15-2023-04 (5.15.94)
+  * refs/heads/android13-5.15-lts (5.15.106)
+  */
+-#if (defined(__ANDROID_COMMON_KERNEL__) && (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 94)))
++#if (defined(CONFIG_AMLOGIC_KERNEL_VERSION) && (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 94)))
+         #define CONFIG_ACK_5_15_LTS_KERNEL
+ #endif
+ 
+diff --git a/rtl88x2CU/os_dep/linux/os_ch_utils.c b/rtl88x2CU/os_dep/linux/os_ch_utils.c
+index ea31de0..fcf9cc9 100755
+--- a/rtl88x2CU/os_dep/linux/os_ch_utils.c
++++ b/rtl88x2CU/os_dep/linux/os_ch_utils.c
+@@ -135,7 +135,7 @@ const enum band_type _nl80211_band_to_rtw_band[] = {
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0))
+ 	[NL80211_BAND_S1GHZ]	= BAND_MAX,	/* around 900MHz, supported by S1G PHYs */
+ #endif
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)) || (defined(__ANDROID_COMMON_KERNEL__) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)) || (defined(CONFIG_AMLOGIC_KERNEL_VERSION) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+ 	[NL80211_BAND_LC]	= BAND_MAX,	/* light communication band (placeholder) */
+ #endif
+ };

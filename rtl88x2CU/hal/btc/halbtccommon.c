@@ -18,8 +18,8 @@
 #if (BT_SUPPORT == 1 && COEX_SUPPORT == 1)
 
 static u8 *trace_buf = &gl_btc_trace_buf[0];
-static const u32 coex_ver_date = 20221215;
-static const u32 coex_ver = 0x31;
+static const u32 coex_ver_date = 20240913;
+static const u32 coex_ver = 0x39;
 
 static u8
 rtw_btc_rssi_state(struct btc_coexist *btc, u8 pre_state,
@@ -51,25 +51,14 @@ rtw_btc_limited_tx(struct btc_coexist *btc, boolean force_exec,
 	struct btc_coex_sta *coex_sta = &btc->coex_sta;
 	struct btc_wifi_link_info_ext *link_info_ext = &btc->wifi_link_info_ext;
 	const struct btc_chip_para *chip_para = btc->chip_para;
-	boolean wl_b_mode = FALSE;
 
 	if (!chip_para->scbd_support)
 		return;
 
-	/* Force Max Tx retry limit = 8 */
 	if (!force_exec && tx_limit_en == coex_sta->wl_tx_limit_en &&
 	    ampdu_limit_en == coex_sta->wl_ampdu_limit_en &&
 	    !link_info_ext->is_port_num_change)
 		return;
-
-	/* backup MAC reg */
-	if (!coex_sta->wl_tx_limit_en) {
-		coex_sta->wl_arfb1 = btc->btc_read_4byte(btc, REG_DARFRC);
-		coex_sta->wl_arfb2 = btc->btc_read_4byte(btc, REG_DARFRCH);
-
-		coex_sta->wl_txlimit = btc->btc_read_2byte(btc,
-							   REG_RETRY_LIMIT);
-	}
 
 	if (!coex_sta->wl_ampdu_limit_en)
 		coex_sta->wl_ampdulen =
@@ -95,20 +84,6 @@ rtw_btc_limited_tx(struct btc_coexist *btc, boolean force_exec,
 		else
 			btc->btc_write_1byte_bitmask(btc, REG_LIFETIME_EN, 0xf,
 						     0x0);
-
-		/* Max Tx retry limit = 8*/
-		btc->btc_write_2byte(btc, REG_RETRY_LIMIT, 0x0808);
-
-		btc->btc_get(btc, BTC_GET_BL_WIFI_UNDER_B_MODE, &wl_b_mode);
-
-		/* Auto rate fallback step within 8 retry*/
-		if (wl_b_mode) {
-			btc->btc_write_4byte(btc, REG_DARFRC, 0x1000000);
-			btc->btc_write_4byte(btc, REG_DARFRCH, 0x1010101);
-		} else {
-			btc->btc_write_4byte(btc, REG_DARFRC, 0x1000000);
-			btc->btc_write_4byte(btc, REG_DARFRCH, 0x4030201);
-		}
 	} else {
 		/* Set BT polluted packet on for Tx rate adaptive not
 		 *including Tx retry break by PTA, 0x45c[19] =1
@@ -122,12 +97,6 @@ rtw_btc_limited_tx(struct btc_coexist *btc, boolean force_exec,
 		 * if tx is always break by GNT_BT.
 		 */
 		btc->btc_write_1byte_bitmask(btc, REG_LIFETIME_EN, 0xf, 0x0);
-
-		/* Recovery Max Tx retry limit*/
-		btc->btc_write_2byte(btc, REG_RETRY_LIMIT,
-				     coex_sta->wl_txlimit);
-		btc->btc_write_4byte(btc, REG_DARFRC, coex_sta->wl_arfb1);
-		btc->btc_write_4byte(btc, REG_DARFRCH, coex_sta->wl_arfb2);
 	}
 
 	if (ampdu_limit_en)
@@ -227,9 +196,8 @@ rtw_btc_limited_wl(struct btc_coexist *btc)
 		if (strcmp(btc->chip_para->chip_name, "8822c") == 0) {
 			/*COEX-361, solve wifi poor performance when BLE HID exists*/
 			if ((coex_sta->bt_ble_hid_exist || coex_sta->bt_hfp_exist) &&
-			    coex_sta->wl_iot_peer != BTC_IOT_PEER_ATHEROS &&
 			    btc->board_info.btdm_ant_num == 1)
-				rtw_btc_limited_rx(btc, NM_EXCU, FALSE, TRUE, 4);
+				rtw_btc_limited_rx(btc, NM_EXCU, FALSE, TRUE, 8);
 			else
 				rtw_btc_limited_rx(btc, NM_EXCU, FALSE, TRUE, 64);
 		} else {
@@ -327,8 +295,7 @@ rtw_btc_freerun_check(struct btc_coexist *btc)
 		bt_rssi = coex_dm->bt_rssi_state[1];
 
 	if (BTC_RSSI_HIGH(coex_dm->wl_rssi_state[3]) &&
-	    BTC_RSSI_HIGH(bt_rssi) &&
-	    coex_sta->cnt_wl[BTC_CNT_WL_SCANAP] <= 5)
+	    BTC_RSSI_HIGH(bt_rssi))
 		return TRUE;
 
 	return FALSE;
@@ -1090,7 +1057,8 @@ rtw_btc_update_wl_ch_info(struct btc_coexist *btc, u8 type)
 		   (type == BTC_MEDIA_DISCONNECT &&
 		    link_info_ext->num_of_active_port > 0)) {
 		if (link_info_ext->num_of_active_port == 1) {
-			if (link_info_ext->is_p2p_connected)
+			if (link_info_ext->is_p2p_connected ||
+			    link_info_ext->is_ap_mode)
 				wl_center_ch = link_info->p2p_center_channel;
 			else
 				wl_center_ch = link_info->sta_center_channel;
@@ -1144,16 +1112,19 @@ rtw_btc_update_wl_ch_info(struct btc_coexist *btc, u8 type)
 		}
 	}
 
-	/* Only send mailbox if ch info change */
-	if (coex_dm->wl_chnl_info[0] != h2c_para[0] &&
-	    coex_dm->wl_chnl_info[1] != h2c_para[1] &&
-	    coex_dm->wl_chnl_info[2] != h2c_para[2]) {
+	/* Only send mailbox if ch info change or different media status type*/
+	if (coex_dm->wl_chnl_info[0] != h2c_para[0] ||
+	    coex_dm->wl_chnl_info[1] != h2c_para[1] ||
+	    coex_dm->wl_chnl_info[2] != h2c_para[2] ||
+	    type != coex_sta->wl_media_status_type) {
 
 		coex_dm->wl_chnl_info[0] = h2c_para[0];
 		coex_dm->wl_chnl_info[1] = h2c_para[1];
 		coex_dm->wl_chnl_info[2] = h2c_para[2];
 		rtw_btc_mailbox_operation(btc, 0x66, 3, h2c_para);
 	}
+
+	coex_sta->wl_media_status_type = type;
 
 	BTC_SPRINTF(trace_buf, BT_TMP_BUF_SIZE,
 		    "[BTCoex], %s: para[0:2] = 0x%x 0x%x 0x%x\n",
@@ -1299,6 +1270,7 @@ rtw_btc_set_rf_para(struct btc_coexist *btc, boolean force_exec,
 {
 	struct btc_coex_sta *coex_sta = &btc->coex_sta;
 	struct btc_coex_dm *coex_dm = &btc->coex_dm;
+	struct btc_wifi_link_info_ext *link_info_ext = &btc->wifi_link_info_ext;
 	u8 tmp = 0, lna2_level = 0;
 
 	if (coex_sta->coex_freerun) {
@@ -1314,9 +1286,11 @@ rtw_btc_set_rf_para(struct btc_coexist *btc, boolean force_exec,
 			lna2_level = 1;
 		}
 	} else { /* Non-Shared-Ant */
-		if (coex_sta->coex_freerun) {
+		if ((link_info_ext->num_of_active_port <= 1) &&
+		    (coex_sta->coex_freerun && (coex_sta->bt_profile_num != 0))) {
 			lna2_level = 1;
 		} else {
+			/* RTKCONNECT-185: use org AGC table when multiport exists*/
 			lna2_level = 0;
 		}
 	}
@@ -1668,7 +1642,8 @@ rtw_btc_set_tdma(struct btc_coexist *btc, u8 byte1, u8 byte2, u8 byte3,
 
 		ps_type = BTC_PS_WIFI_NATIVE;
 		rtw_btc_power_save_state(btc, ps_type, 0x0, 0x0);
-	} else if (byte1 & BIT(4) && !(byte1 & BIT(5))) {
+	} else if ((byte1 & BIT(4) && !(byte1 & BIT(5))) ||
+			((byte3 & BIT(4)) && (byte3 & BIT(5)))){
 		BTC_SPRINTF(trace_buf, BT_TMP_BUF_SIZE,
 			    "[BTCoex], %s(): Force LPS (byte1 = 0x%x)\n",
 			    __func__, byte1);
@@ -1721,9 +1696,7 @@ void rtw_btc_tdma(struct btc_coexist *btc, boolean force_exec, u32 tcase)
 	struct btc_coex_dm *coex_dm = &btc->coex_dm;
 	const struct btc_chip_para *chip_para = btc->chip_para;
 	u8 type;
-	boolean turn_on, wifi_busy = FALSE;
-
-	btc->btc_get(btc, BTC_GET_BL_WIFI_BUSY, &wifi_busy);
+	boolean turn_on = FALSE;
 
 	btc->btc_set_atomic(btc, &coex_dm->setting_tdma, TRUE);
 	/* tcase: bit0~7 --> tdma case index
@@ -1771,7 +1744,7 @@ void rtw_btc_tdma(struct btc_coexist *btc, boolean force_exec, u32 tcase)
 		}
 	} else {
 		/* TRUE -> Page scan > ACL */
-		if (!wifi_busy || !coex_sta->wl_gl_busy ||
+		if (!turn_on ||
 		    (coex_sta->bt_a2dp_exist && coex_sta->bt_inq_page_remain)) {
 			if (chip_para->scbd_bit_num == BTC_SCBD_16_BIT)
 				btc->btc_write_scbd(btc, BTC_SCBD_TDMA, FALSE);
@@ -2219,7 +2192,7 @@ static void rtw_btc_action_freerun(struct btc_coexist *btc)
 	struct btc_coex_dm *coex_dm = &btc->coex_dm;
 	const struct btc_chip_para *cpara = btc->chip_para;
 	struct btc_wifi_link_info_ext *link_info_ext = &btc->wifi_link_info_ext;
-	u8 level = 0, i, base = 0;
+	u8 level = 0, i, base = 0, algorithm = 0;
 	boolean bt_afh_loss = TRUE;
 	u32 ap_cnt;
 
@@ -2239,6 +2212,7 @@ static void rtw_btc_action_freerun(struct btc_coexist *btc)
 	}
 
 	ap_cnt = coex_sta->cnt_wl[BTC_CNT_WL_SCANAP];
+	algorithm = rtw_btc_algorithm(btc);
 
 	if (bt_afh_loss)
 		rtw_btc_update_wl_ch_info(btc, BTC_MEDIA_CONNECT);
@@ -2251,13 +2225,30 @@ static void rtw_btc_action_freerun(struct btc_coexist *btc)
 		btc->btc_write_scbd_32bit(btc, BTC_SCBD_FIX2M, FALSE);
 
 	/* select array index base for profile */
-	if (coex_sta->bt_hid_exist && !coex_sta->bt_multi_link)
+	switch (algorithm) {
+	case BTC_COEX_HID:
 		base = 2;
-	else if (coex_sta->bt_a2dp_exist && !coex_sta->bt_multi_link)
+		break;
+	case BTC_COEX_A2DP:
 		base = 10;
-	else if (coex_sta->bt_hid_exist && coex_sta->bt_a2dp_exist
-		 && coex_sta->bt_profile_num == 2)
-		 base = 18;
+		break;
+	case BTC_COEX_PAN:
+		base = 18;
+		break;
+	case BTC_COEX_A2DP_HID:
+		base = 26;
+		break;
+	case BTC_COEX_A2DP_PAN:
+		base = 34;
+		break;
+	case BTC_COEX_NOPROFILE:
+	case BTC_COEX_HFP:
+	case BTC_COEX_PAN_HID:
+	case BTC_COEX_A2DP_PAN_HID:
+	default:
+		level = 0;
+		goto exit;
+	}
 
 	if (ap_cnt > 10) /* for office case */
 		base = base + 4;
@@ -2282,9 +2273,8 @@ static void rtw_btc_action_freerun(struct btc_coexist *btc)
 	if (level > cpara->wl_rf_para_tx_num - 1)
 		level = cpara->wl_rf_para_tx_num - 1;
 
-	if (coex_sta->wl_coex_mode != BTC_WLINK_2G1PORT)
-		rtw_btc_set_rf_para(btc, NM_EXCU, cpara->wl_rf_para_rx[0]);
-	else if (link_info_ext->traffic_dir == BTC_WIFI_TRAFFIC_TX)
+exit:
+	if (link_info_ext->traffic_dir == BTC_WIFI_TRAFFIC_TX)
 		rtw_btc_set_rf_para(btc, NM_EXCU, cpara->wl_rf_para_tx[level]);
 	else
 		rtw_btc_set_rf_para(btc, NM_EXCU, cpara->wl_rf_para_rx[level]);
@@ -3073,14 +3063,15 @@ static void rtw_btc_action_bt_BIS(struct btc_coexist *btc)
 	rtw_btc_set_rf_para(btc, NM_EXCU, btc->chip_para->wl_rf_para_rx[0]);
 
 	if (btc->board_info.btdm_ant_num == 1) { /* Shared-Ant */
+#if 0
 		coex_sta->wl_coex_mode = BTC_WLINK_2GFREE;
 		table_case = 39;
 		tdma_case = 0;
-#if 0
+#endif
 		/* TDMA by wifi fw */
 		table_case = 38;
 		tdma_case = 28;
-#endif
+
 	} else { /* Non-Shared-Ant */
 		table_case = 100;
 		tdma_case = 100;
@@ -3115,8 +3106,18 @@ static void rtw_btc_action_bt_CIS(struct btc_coexist *btc)
 static void rtw_btc_action_wl_off(struct btc_coexist *btc)
 {
 	const struct btc_chip_para *chip_para = btc->chip_para;
+	u8 table_case, tdma_case;
 
-	rtw_btc_tdma(btc, FC_EXCU, 0);
+	if (btc->board_info.btdm_ant_num == 1) {
+		table_case = 1;
+		tdma_case = 0;
+	} else {
+		table_case = 100;
+		tdma_case = 100;
+	}
+
+	rtw_btc_table(btc, NM_EXCU, table_case);
+	rtw_btc_tdma(btc, FC_EXCU, tdma_case);
 	rtw_btc_ignore_wlan_act(btc, FC_EXCU, TRUE);
 	rtw_btc_set_ant_path(btc, FC_EXCU, BTC_ANT_WOFF);
 	rtw_btc_set_rf_para(btc, NM_EXCU, btc->chip_para->wl_rf_para_rx[0]);
@@ -5519,6 +5520,20 @@ void rtw_btc_ex_tx_rate_change_notify(struct btc_coexist *btc, u8 tx_rate,
 	coex_sta->wl_tx_rate = tx_rate;
 	coex_sta->wl_tx_retry_ratio = tx_retry_ratio;
 	coex_sta->wl_tx_macid = macid;
+}
+
+/* IC support thpt_notify: 8822e */
+void rtw_btc_ex_thpt_notify(struct btc_coexist *btc, u32 rx_tp, u32 tx_tp)
+{
+	struct btc_coex_sta *coex_sta = &btc->coex_sta;
+
+	BTC_SPRINTF(trace_buf, BT_TMP_BUF_SIZE,
+		    "[BTCoex], %s(): Rx_Tp = %d, Tx_Tp = %d\n",
+		    __func__, rx_tp, tx_tp);
+	BTC_TRACE(trace_buf);
+
+	coex_sta->wl_rx_tp = rx_tp;
+	coex_sta->wl_tx_tp = tx_tp;
 }
 
 void rtw_btc_ex_rf_status_notify(struct btc_coexist *btc, u8 type)

@@ -573,7 +573,7 @@ void rtw_get_adapter_tx_rate_bmp(_adapter *adapter, u16 r_bmp_cck_ofdm[], u32 r_
 			bmp_vht |= tmp_vht;
 		}
 		if (bw == CHANNEL_WIDTH_20)
-			r_bmp_cck_ofdm[0] = bmp_cck_ofdm;
+			r_bmp_cck_ofdm[bw] = bmp_cck_ofdm;
 		if (bw <= CHANNEL_WIDTH_40)
 			r_bmp_ht[bw] = bmp_ht;
 		if (bw <= CHANNEL_WIDTH_160)
@@ -842,7 +842,7 @@ s16 rtw_get_oper_txpwr_max_mbm(struct dvobj_priv *dvobj, bool eirp)
 	s16 mbm = -100 * MBM_PDBM;
 	u8 ch = rfctl->op_ch, bw, offset;
 
-	if (rtw_get_bw_offset_by_op_class_ch(rfctl->op_class, ch, &bw, &offset))
+	if (rtw_get_bw_offset_by_op_class_ch(NULL, rfctl->op_class, ch, &bw, &offset))
 		mbm = rtw_rfctl_get_oper_txpwr_max_mbm(rfctl, ch, bw, offset, 0, 0, eirp);
 
 	return mbm;
@@ -1095,7 +1095,7 @@ static void update_attrib_vcs_info(_adapter *padapter, struct xmit_frame *pxmitf
 		/*RTStoCTS while let TP degree ,while enable full BW*/
 		if (psta != NULL) {
 			rssi = psta->cmn.rssi_stat.rssi;
-			if ((rssi < 18) && (pattrib->vcs_mode == RTS_CTS))
+			if ((rssi < LOW_RSSI_THRESHOLD) && (pattrib->vcs_mode == RTS_CTS))
 				pattrib->vcs_mode = CTS_TO_SELF;
 		}
 		#endif
@@ -1437,46 +1437,79 @@ u8	qos_acm(u8 acm_mask, u8 priority)
 	return change_priority;
 }
 
-/* refer to IEEE802.11-2016 Table R-3; Comply with IETF RFC4594 */
-static u8 tos_to_up(u8 tos)
+static u8 tos_to_up(u8 tos, bool is_ipv6)
 {
 	u8 up = 0;
 	u8 dscp;
 	u8 mode = CONFIG_RTW_UP_MAPPING_RULE;
 
-
-	/* tos precedence mapping */
-	if (mode == 0) {
-		up = tos >> 5;
+	/* The default mapping as defined Section 2.3 in RFC8325: The three
+	 * Most Significant Bits (MSBs) of the DSCP are used as the
+	 * corresponding L2 markings.
+	 */
+	up = tos >> 5;
+	if (mode == 0 && !is_ipv6) /* tos precedence mapping */
 		return up;
-	}
 
-	/* refer to IEEE802.11-2016 Table R-3;
-	 * DCSP 32(CS4) comply with IETF RFC4594
+	/* Handle specific DSCP values for which the default mapping (as
+	 * described above) doesn't adhere to the intended usage of the DSCP
+	 * value. See section 4 in RFC8325. Specifically, for the following
+	 * Diffserv Service Classes no update is needed:
+	 * - Standard: DF
+	 * - Low Priority Data: CS1
+	 * - Multimedia Conferencing: AF41, AF42, AF43
+	 * - Network Control Traffic: CS7
+	 * - Real-Time Interactive: CS4
+	 * - Signaling: CS5
 	 */
 	dscp = (tos >> 2);
-
-	if ( dscp == 0 )
+	switch (dscp) {
+	case 10:
+	case 12:
+	case 14:
+		/* High throughput data: AF11, AF12, AF13 */
 		up = 0;
-	else if ( dscp >= 1 && dscp <= 9)
-		up = 1;
-	else if ( dscp >= 10 && dscp <= 16)
-		up = 2;
-	else if ( dscp >= 17 && dscp <= 23)
+		break;
+	case 16:
+		/* Operations, Administration, and Maintenance and Provisioning:
+		 * CS2
+		 */
+		up = 0;
+		break;
+	case 18:
+	case 20:
+	case 22:
+		/* Low latency data: AF21, AF22, AF23 */
 		up = 3;
-	else if ( dscp >= 24 && dscp <= 31)
+		break;
+	case 24:
+		/* Broadcasting video: CS3 */
 		up = 4;
-	else if ( dscp >= 33 && dscp <= 40)
-		up = 5;
-	else if ((dscp >= 41 && dscp <= 47) || (dscp == 32))
+		break;
+	case 26:
+	case 28:
+	case 30:
+		/* Multimedia Streaming: AF31, AF32, AF33 */
+		up = 4;
+		break;
+	case 44:
+		/* Voice Admit: VA */
 		up = 6;
-	else if ( dscp >= 48 && dscp <= 63)
+		break;
+	case 46:
+		/* Telephony traffic: EF */
+		up = 6;
+		break;
+	case 48:
+		/* Network Control Traffic: CS6 */
 		up = 7;
+		break;
+	}
 
 	return up;
 }
 
-static void set_qos(_adapter *padapter, _pkt *pkt, struct pkt_attrib *pattrib)
+static void set_qos(_pkt *pkt, struct pkt_attrib *pattrib)
 {
 	s32 UserPriority = 0;
 
@@ -1484,7 +1517,7 @@ static void set_qos(_adapter *padapter, _pkt *pkt, struct pkt_attrib *pattrib)
 		goto null_pkt;
 
 	/* get UserPriority from IP hdr */
-	if (pattrib->ether_type == 0x0800) {
+	if (pattrib->ether_type == ETH_P_IP) {
 		struct pkt_file ppktfile;
 		struct ethhdr etherhdr;
 		struct iphdr ip_hdr;
@@ -1493,7 +1526,18 @@ static void set_qos(_adapter *padapter, _pkt *pkt, struct pkt_attrib *pattrib)
 		_rtw_pktfile_read(&ppktfile, (unsigned char *)&etherhdr, ETH_HLEN);
 		_rtw_pktfile_read(&ppktfile, (u8 *)&ip_hdr, sizeof(ip_hdr));
 		/*		UserPriority = (ntohs(ip_hdr.tos) >> 5) & 0x3; */
-		UserPriority = tos_to_up(ip_hdr.tos);
+		UserPriority = tos_to_up(ip_hdr.tos, false);
+	}else if (pattrib->ether_type == ETH_P_IPV6) {
+		struct pkt_file ppktfile;
+		struct ethhdr etherhdr;
+		struct ipv6hdr ipv6_hdr;
+		u8 traffic_class;
+
+		_rtw_open_pktfile(pkt, &ppktfile);
+		_rtw_pktfile_read(&ppktfile, (unsigned char *)&etherhdr, ETH_HLEN);
+		_rtw_pktfile_read(&ppktfile, (u8 *)&ipv6_hdr, sizeof(ipv6_hdr));
+		traffic_class = (ipv6_hdr.priority << 4) | (ipv6_hdr.flow_lbl[0] >> 4);
+		UserPriority = tos_to_up(traffic_class, true);
 	}
 	/*
 		else if (pattrib->ether_type == 0x888e) {
@@ -1511,21 +1555,6 @@ static void set_qos(_adapter *padapter, _pkt *pkt, struct pkt_attrib *pattrib)
 	if (pattrib->ether_type == ETH_P_ARP)
 		UserPriority = 7;
 	#endif/*CONFIG_IP_R_MONITOR*/
-
-#ifdef CONFIG_MCC_MODE
-	if (MCC_EN(padapter)) {
-		/* Under MCC */
-		if (rtw_hal_check_mcc_status(padapter, MCC_STATUS_NEED_MCC)) {
-			if (padapter->mcc_adapterpriv.role == MCC_ROLE_GO
-				|| padapter->mcc_adapterpriv.role == MCC_ROLE_GC
-				|| padapter->mcc_adapterpriv.role == MCC_ROLE_AP) {
-				UserPriority = 7;
-			} else {
-				UserPriority = 0;
-			}
-		}
-	}
-#endif /* CONFIG_MCC_MODE */
 
 null_pkt:
 	pattrib->priority = UserPriority;
@@ -1889,7 +1918,7 @@ get_sta_info:
 		| WIFI_ADHOC_STATE | WIFI_ADHOC_MASTER_STATE)
 	) {
 		if (pattrib->qos_en) {
-			set_qos(padapter, pkt, pattrib);
+			set_qos(pkt, pattrib);
 			#ifdef CONFIG_RTW_MESH
 			if (MLME_IS_MESH(padapter))
 				rtw_mesh_tx_set_whdr_mctrl_len(pattrib->mesh_frame_mode, pattrib);
@@ -1899,12 +1928,12 @@ get_sta_info:
 #ifdef CONFIG_TDLS
 		if (pattrib->direct_link == _TRUE) {
 			if (pattrib->qos_en)
-				set_qos(padapter, pkt, pattrib);
+				set_qos(pkt, pattrib);
 		} else
 #endif
 		{
 			if (pqospriv->qos_option) {
-				set_qos(padapter, pkt, pattrib);
+				set_qos(pkt, pattrib);
 
 				if (pmlmepriv->acm_mask != 0)
 					pattrib->priority = qos_acm(pmlmepriv->acm_mask, pattrib->priority);
@@ -4822,7 +4851,27 @@ static void do_queue_select(_adapter	*padapter, struct pkt_attrib *pattrib)
 
 	qsel = pattrib->priority;
 
+#ifdef CONFIG_MCC_MODE
+	if (MCC_EN(padapter)) {
+		/* Under MCC */
+		if (rtw_hal_check_mcc_status(padapter, MCC_STATUS_NEED_MCC)) {
+			if (padapter->mcc_adapterpriv.role == MCC_ROLE_GO
+			    || padapter->mcc_adapterpriv.role == MCC_ROLE_AP) {
+				pattrib->qsel = QSLT_VO; /* AP interface VO queue */
+				pattrib->priority  = QSLT_VO;
+			} else {
+				pattrib->qsel = QSLT_BE; /* STA interface BE queue */
+				pattrib->priority  = QSLT_BE;
+			}
+		} else
+			/* Not Under MCC */
+			pattrib->qsel = qsel;
+	} else
+		/* Not enable MCC */
+		pattrib->qsel = qsel;
+#else /* !CONFIG_MCC_MODE */
 	pattrib->qsel = qsel;
+#endif /* CONFIG_MCC_MODE */
 
 	/* high priority packet */
 	if (pattrib->hipriority_pkt) {
@@ -5231,7 +5280,7 @@ s32 rtw_xmit(_adapter *padapter, _pkt **ppkt, u16 os_qid)
 
 	if ((rtw_linked_check(padapter) == _FALSE)
 #ifdef CONFIG_LAYER2_ROAMING
-		&&(!padapter->mlmepriv.roam_network)
+		&&(!padapter->mlmepriv.roam_buf_pkt)
 #endif
 	   )
 		return -1;
@@ -5278,7 +5327,7 @@ s32 rtw_xmit(_adapter *padapter, _pkt **ppkt, u16 os_qid)
 	}
 #endif /* CONFIG_BR_EXT */
 #ifdef CONFIG_LAYER2_ROAMING
-	if ((pmlmepriv->roam_network) && (skb->protocol != htons(0x888e))) {	/* eapol never enqueue.*/
+	if ((pmlmepriv->roam_buf_pkt) && (skb->protocol != htons(0x888e))) {	/* eapol never enqueue.*/
 		pxmitframe->pkt = *ppkt;
 		rtw_list_delete(&pxmitframe->list);
 		_enter_critical_bh(&pxmitpriv->rpkt_queue.lock, &irqL);
@@ -5402,7 +5451,7 @@ sint xmitframe_enqueue_for_tdls_sleeping_sta(_adapter *padapter, struct xmit_fra
 
 			/* Transmit TDLS PTI via AP */
 			if (ptdls_sta->sleepq_len == 1)
-				rtw_tdls_cmd(padapter, ptdls_sta->cmn.mac_addr, TDLS_ISSUE_PTI);
+				rtw_tdls_cmd(padapter, ptdls_sta->cmn.mac_addr, TDLS_ISSUE_PTI, 0);
 
 			ret = _TRUE;
 		}
@@ -6375,9 +6424,8 @@ bool rtw_xmit_ac_blocked(_adapter *adapter)
 #endif/* #ifdef DBG_CONFIG_ERROR_DETECT */
 
 	if (rfctl->offch_state != OFFCHS_NONE
-		#if CONFIG_DFS
-		|| IS_RADAR_DETECTED(rfctl) || rfctl->csa_ch
-		#endif
+		|| IS_RADAR_DETECTED(rfctl)
+		|| IS_ECSA_STOP_TX(rfctl)
 	) {
 		blocked = _TRUE;
 		goto exit;
@@ -6417,6 +6465,40 @@ bool rtw_xmit_ac_blocked(_adapter *adapter)
 exit:
 	return blocked;
 }
+
+#ifdef CONFIG_LAYER2_ROAMING
+/* dequeuq + xmit the cache skb during the roam procedure	*/
+void dequeuq_roam_pkt(_adapter *padapter, bool drop)
+{
+	struct xmit_frame *rframe;
+	struct xmit_priv *pxmitpriv = &padapter->xmitpriv;
+	_list *plist, *phead;
+	_irqL irqL;
+	int i = 0;
+
+	if (padapter->mlmepriv.roam_network) {
+		padapter->mlmepriv.roam_network = NULL;
+		padapter->mlmepriv.roam_buf_pkt = 0;
+		_enter_critical_bh(&pxmitpriv->rpkt_queue.lock, &irqL);
+		phead = get_list_head(&pxmitpriv->rpkt_queue);
+		plist = get_next(phead);
+		while ((rtw_end_of_queue_search(phead, plist)) == _FALSE) {
+			rframe = LIST_CONTAINOR(plist, struct xmit_frame, list);
+			plist = get_next(plist);
+			rtw_list_delete(&rframe->list);
+
+			if (drop)
+				rtw_free_xmitframe(pxmitpriv, rframe);
+			else
+				rtw_xmit_posthandle(padapter, rframe, rframe->pkt);
+			i++;
+		}
+		_exit_critical_bh(&pxmitpriv->rpkt_queue.lock, &irqL);
+		if (i)
+			RTW_INFO("%s %d roam_buf_pkts\n", drop?"drop":"send", i);
+       }
+}
+#endif
 
 #ifdef CONFIG_TX_AMSDU
 void rtw_amsdu_vo_timeout_handler(void *FunctionContext)

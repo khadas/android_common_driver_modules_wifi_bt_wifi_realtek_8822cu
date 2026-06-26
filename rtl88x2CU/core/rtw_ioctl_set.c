@@ -96,7 +96,7 @@ u8 rtw_do_join(_adapter *padapter)
 
 	pmlmepriv->to_join = _TRUE;
 
-	rtw_init_sitesurvey_parm(padapter, parm);
+	rtw_init_sitesurvey_parm(parm);
 	_rtw_memcpy(&(parm->ssid[0]), &pmlmepriv->assoc_ssid, sizeof(NDIS_802_11_SSID));
 	parm->ssid_num = 1;
 
@@ -140,14 +140,14 @@ u8 rtw_do_join(_adapter *padapter)
 		select_ret = rtw_select_and_join_from_scanned_queue(pmlmepriv);
 		if (select_ret == _SUCCESS) {
 			u32 join_timeout = MAX_JOIN_TIMEOUT;
-
+#ifdef CONFIG_ECSA
 #if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
 			struct rf_ctl_t *rfctl;
 			rfctl = adapter_to_rfctl(padapter);
 			if (rfctl->ap_csa_en == CSA_STA_JOINBSS)
-				join_timeout += (rfctl->ap_csa_switch_cnt * 100);
+				join_timeout += (rfctl->ap_csa_cnt_input * 100);
 #endif
-
+#endif
 			pmlmepriv->to_join = _FALSE;
 			_set_timer(&pmlmepriv->assoc_timer, join_timeout);
 		} else {
@@ -223,7 +223,7 @@ u8 rtw_set_802_11_bssid(_adapter *padapter, u8 *bssid)
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
 
 
-	RTW_PRINT("set bssid:%pM\n", bssid);
+	RTW_PRINT("set bssid:" MAC_FMT "\n", MAC_ARG(bssid));
 
 	if ((bssid[0] == 0x00 && bssid[1] == 0x00 && bssid[2] == 0x00 && bssid[3] == 0x00 && bssid[4] == 0x00 && bssid[5] == 0x00) ||
 	    (bssid[0] == 0xFF && bssid[1] == 0xFF && bssid[2] == 0xFF && bssid[3] == 0xFF && bssid[4] == 0xFF && bssid[5] == 0xFF)) {
@@ -870,35 +870,17 @@ u16 rtw_get_cur_max_rate(_adapter *adapter)
 }
 
 /*
-* rtw_set_scan_mode -
-* @adapter: pointer to _adapter structure
-* @scan_mode:
-*
-* Return _SUCCESS or _FAIL
-*/
-int rtw_set_scan_mode(_adapter *adapter, RT_SCAN_TYPE scan_mode)
-{
-	if (scan_mode != SCAN_ACTIVE && scan_mode != SCAN_PASSIVE)
-		return _FAIL;
-
-	adapter->mlmepriv.scan_mode = scan_mode;
-
-	return _SUCCESS;
-}
-
-/*
 * rtw_set_channel_plan -
 * @adapter: pointer to _adapter structure
 * @channel_plan:
 *
 * Return _SUCCESS or _FAIL
 */
-int rtw_set_channel_plan(_adapter *adapter, u8 channel_plan, u8 chplan_6g, enum rtw_regd_inr inr)
+int rtw_set_channel_plan(_adapter *adapter, u8 channel_plan, u8 chplan_6g
+	, enum rtw_env_t env, enum rtw_regd_inr inr)
 {
-	struct registry_priv *regsty = adapter_to_regsty(adapter);
-
-	if (!REGSTY_REGD_SRC_FROM_OS(regsty))
-		return rtw_set_chplan_cmd(adapter, RTW_CMDF_WAIT_ACK, channel_plan, chplan_6g, inr);
+	if (!REGSTY_REGD_SRC_FROM_OS(adapter_to_regsty(adapter)))
+		return rtw_set_chplan_cmd(adapter, RTW_CMDF_WAIT_ACK, channel_plan, chplan_6g, env, inr);
 	RTW_WARN("%s(): not applied\n", __func__);
 	return _SUCCESS;
 }
@@ -910,7 +892,8 @@ int rtw_set_channel_plan(_adapter *adapter, u8 channel_plan, u8 chplan_6g, enum 
 *
 * Return _SUCCESS or _FAIL
 */
-int rtw_set_country(_adapter *adapter, const char *country_code, enum rtw_regd_inr inr)
+int rtw_set_country(_adapter *adapter, const char *country_code
+	, enum rtw_env_t env, enum rtw_regd_inr inr)
 {
 #ifdef CONFIG_RTW_IOCTL_SET_COUNTRY
 #if ((0 - CONFIG_RTW_IOCTL_SET_COUNTRY - 1) == 1) && ((CONFIG_RTW_IOCTL_SET_COUNTRY + 0) != -2) /* defined to empty */
@@ -922,14 +905,64 @@ int rtw_set_country(_adapter *adapter, const char *country_code, enum rtw_regd_i
 #endif
 
 #if CONFIG_RTW_IOCTL_SET_COUNTRY
-	struct registry_priv *regsty = adapter_to_regsty(adapter);
-
-	if (!REGSTY_REGD_SRC_FROM_OS(regsty))
-		return rtw_set_country_cmd(adapter, RTW_CMDF_WAIT_ACK, country_code, inr);
+	if (!REGSTY_REGD_SRC_FROM_OS(adapter_to_regsty(adapter)))
+		return rtw_set_country_cmd(adapter, RTW_CMDF_WAIT_ACK, country_code, env, inr);
 #endif
 	RTW_WARN("%s(): not applied\n", __func__);
 	return _SUCCESS;
 }
+
+#if CONFIG_IEEE80211_BAND_6GHZ
+/*
+* rtw_set_env -
+* @adapter: pointer to _adapter structure
+* @env: environment
+*
+* Return _SUCCESS or _FAIL
+*/
+int rtw_set_env(_adapter *adapter, enum rtw_env_t env, enum rtw_regd_inr inr)
+{
+	return rtw_set_env_cmd(adapter, RTW_CMDF_WAIT_ACK, env
+		, REGSTY_REGD_SRC_FROM_OS(adapter_to_regsty(adapter)) ? REGD_SRC_OS : REGD_SRC_RTK_PRIV
+		, inr);
+}
+
+/*
+* rtw_set_force_txpwr_lmt_6g_cate -
+* @adapter: pointer to _adapter structure
+* @force_txpwr_lmt_6g_cate: the forced value, TXPWR_LMT_6G_CATE_NONE to clear
+*
+* Return _SUCCESS or _FAIL
+*/
+int rtw_set_force_txpwr_lmt_6g_cate(_adapter *adapter
+	, enum txpwr_lmt_6g_cate_t force_txpwr_lmt_6g_cate)
+{
+	return rtw_set_force_txpwr_lmt_6g_cate_cmd(adapter, RTW_CMDF_WAIT_ACK, force_txpwr_lmt_6g_cate
+		, REGD_SRC_RTK_PRIV, RTW_REGD_SET_BY_USER);
+}
+
+/*
+* rtw_get_force_txpwr_lmt_6g_cate -
+* @adapter: pointer to _adapter structure
+*
+* Return TXPWR_LMT_6G_CATE_NUM  for error case
+*        TXPWR_LMT_6G_CATE_NONE for auto mode
+*                        others for specific forced value
+*/
+enum txpwr_lmt_6g_cate_t rtw_get_force_txpwr_lmt_6g_cate(_adapter *adapter)
+{
+	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
+	struct get_chplan_resp *chplan;
+	enum txpwr_lmt_6g_cate_t cate;
+
+	if (rtw_get_chplan_cmd(dvobj_get_primary_adapter(dvobj), RTW_CMDF_WAIT_ACK, &chplan) == _FAIL)
+		return TXPWR_LMT_6G_CATE_NUM;
+
+	cate = chplan->force_txpwr_lmt_6g_cate;
+	rtw_free_get_chplan_resp(chplan);
+	return cate;
+}
+#endif /* CONFIG_IEEE80211_BAND_6GHZ */
 
 /*
 * rtw_set_band -

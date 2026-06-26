@@ -25,6 +25,5 @@ uint rtw_load_registry(_adapter *adapter);
 #define RTW_ADAPTIVITY_MODE_CARRIER_SENSE 1
 
 void rtw_cfg_adaptivity_config_msg(void *sel, _adapter *adapter);
-bool rtw_cfg_adaptivity_needed(_adapter *adapter);
 
 #endif /*_RTW_CFG_H_*/

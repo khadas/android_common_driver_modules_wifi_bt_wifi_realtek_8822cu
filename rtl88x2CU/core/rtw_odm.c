@@ -117,8 +117,6 @@ void rtw_odm_adaptivity_parm_msg(void *sel, _adapter *adapter)
 {
 	struct dm_struct *odm = adapter_to_phydm(adapter);
 
-	rtw_cfg_adaptivity_config_msg(sel, adapter);
-
 	RTW_PRINT_SEL(sel, "%10s %16s\n"
 		, "th_l2h_ini", "th_edcca_hl_diff");
 	RTW_PRINT_SEL(sel, "0x%-8x %-16d\n"
@@ -131,8 +129,8 @@ void rtw_odm_adaptivity_parm_set(_adapter *adapter, s8 th_l2h_ini, s8 th_edcca_h
 {
 	struct dm_struct *odm = adapter_to_phydm(adapter);
 
-	odm->th_l2h_ini = th_l2h_ini;
-	odm->th_edcca_hl_diff = th_edcca_hl_diff;
+	phydm_adaptivity_info_init(odm, PHYDM_ADAPINFO_TH_L2H_INI, th_l2h_ini);
+	phydm_adaptivity_info_init(odm, PHYDM_ADAPINFO_TH_EDCCA_HL_DIFF, th_edcca_hl_diff);
 }
 
 void rtw_odm_get_perpkt_rssi(void *sel, _adapter *adapter)
@@ -178,7 +176,8 @@ s16 rtw_odm_get_tx_power_mbm(struct dm_struct *dm, u8 rfpath, u8 rate, u8 bw, u8
 }
 
 #if CONFIG_TXPWR_LIMIT
-enum txpwr_lmt_reg_exc_match rtw_txpwr_hal_lmt_reg_exc_search(struct dvobj_priv* dvobj, const char *country, u8 domain, const char **reg_name)
+enum txpwr_lmt_reg_exc_match rtw_txpwr_hal_lmt_reg_exc_search(struct dvobj_priv* dvobj
+	, const char *country, u8 domain, const char **reg_name)
 {
 	HAL_DATA_TYPE *hal_data = GET_HAL_DATA(dvobj_get_primary_adapter(dvobj));
 	struct lmt_reg_exc *exc;
@@ -195,6 +194,14 @@ enum txpwr_lmt_reg_exc_match rtw_txpwr_hal_lmt_reg_exc_search(struct dvobj_priv*
 	}
 	return TXPWR_LMT_REG_EXC_MATCH_NONE;
 }
+
+#if CONFIG_IEEE80211_BAND_6GHZ
+enum txpwr_lmt_reg_exc_match rtw_txpwr_hal_lmt_reg_exc_6g_search(struct dvobj_priv* dvobj
+	, const char *country, u8 domain, const char **reg_name)
+{
+	return TXPWR_LMT_REG_EXC_MATCH_NONE;
+}
+#endif /* CONFIG_IEEE80211_BAND_6GHZ */
 
 bool rtw_txpwr_hal_lmt_reg_search(struct dvobj_priv* dvobj, enum band_type band, const char *name)
 {
@@ -229,7 +236,20 @@ void rtw_txpwr_hal_get_current_lmt_regs_name(struct dvobj_priv* dvobj, char *nam
 	for (band = 0; band < BAND_MAX; band++)
 		hal_txpwr_get_current_lmt_regs(hal_data, band, &names_of_band[band], &names_len_of_band[band]);
 }
-#endif
+
+#if CONFIG_IEEE80211_BAND_6GHZ
+bool rtw_txpwr_hal_tpe_allow(struct dvobj_priv *dvobj, struct country_ie_slave_record *cisr)
+{
+	/* TODO */
+	return false;
+}
+
+void rtw_txpwr_hal_set_tpe_infos(struct dvobj_priv *dvobj)
+{
+	/* TODO */
+}
+#endif /* CONFIG_IEEE80211_BAND_6GHZ */
+#endif /* CONFIG_TXPWR_LIMIT */
 
 #ifdef CONFIG_DFS_MASTER
 static const enum phydm_dfs_region_domain _rtw_dfs_regd_to_phydm[RTW_DFS_REGD_NUM] = {
@@ -311,6 +331,12 @@ u8 rtw_dfs_hal_radar_detect_polling_int_ms(struct dvobj_priv *dvobj)
 	return phydm_dfs_polling_time(dvobj_to_phydm(dvobj));
 }
 #endif /* CONFIG_DFS_MASTER */
+
+u8 rtw_link_hal_core_stop_beacon(struct _ADAPTER_LINK *alink, bool stop, u8 flag)
+{
+	/* TODO: reason & flag */
+	return bcn_control_cmd(alink->adapter, !stop);
+}
 
 void rtw_odm_parse_rx_phy_status_chinfo(union recv_frame *rframe, u8 *phys)
 {

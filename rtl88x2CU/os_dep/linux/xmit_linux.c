@@ -223,7 +223,9 @@ static inline bool rtw_os_need_wake_queue(_adapter *padapter, u16 os_qid)
 	struct xmit_priv *pxmitpriv = &padapter->xmitpriv;
 
 	if (padapter->registrypriv.wifi_spec) {
-		if (pxmitpriv->hwxmits[os_qid].accnt < WMM_XMIT_THRESHOLD)
+		if (os_qid < 4 && pxmitpriv->hwxmits[os_qid].accnt < WMM_XMIT_THRESHOLD)
+			return _TRUE;
+		else if (os_qid == 4) /* EAPOL */
 			return _TRUE;
 #ifdef DBG_CONFIG_ERROR_DETECT
 #ifdef DBG_CONFIG_ERROR_RESET
@@ -260,10 +262,12 @@ static inline bool rtw_os_need_stop_queue(_adapter *padapter, u16 os_qid)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 35))
 	if (padapter->registrypriv.wifi_spec) {
 		/* No free space for Tx, tx_worker is too slow */
-		if (pxmitpriv->hwxmits[os_qid].accnt > WMM_XMIT_THRESHOLD)
+		if ((os_qid < 4) && (pxmitpriv->hwxmits[os_qid].accnt > WMM_XMIT_THRESHOLD))
+			return _TRUE;
+		else if ((os_qid == 4) && (pxmitpriv->free_xmitframe_cnt == 0)) /* EAPOL */
 			return _TRUE;
 	} else {
-		if (pxmitpriv->free_xmitframe_cnt <= 4)
+		if ((pxmitpriv->free_xmitframe_cnt <= 4)) /* VO VI BE BK EAPOL */
 			return _TRUE;
 	}
 #else
@@ -410,7 +414,7 @@ int _rtw_xmit_entry(_pkt *pkt, _nic_hdl pnetdev)
 
 	if ((rtw_if_up(padapter) == _FALSE)
 #ifdef CONFIG_LAYER2_ROAMING
-		&&(!padapter->mlmepriv.roam_network)
+		&& (!padapter->mlmepriv.roam_buf_pkt)
 #endif
 	){
 		DBG_COUNTER(padapter->tx_logs.os_tx_err_up);

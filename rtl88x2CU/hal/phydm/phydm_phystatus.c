@@ -249,6 +249,10 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			/*SNR & RSSI*/
 			dbg_s->snr_ofdm_sum[i] += snr[i];
 			dbg_s->rssi_ofdm_sum[i] += rssi[i];
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->snr_per_path_sum[i] += snr[i];
+			dbg_s->snr_per_path_cnt[i]++;
+			#endif
 		}
 		/*@evm*/
 		dbg_s->evm_ofdm_sum += evm[0];
@@ -268,6 +272,10 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			/*SNR & RSSI*/
 			dbg_s->snr_1ss_sum[i] += snr[i];
 			dbg_s->rssi_1ss_sum[i] += rssi[i];
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->snr_per_path_sum[i] += snr[i];
+			dbg_s->snr_per_path_cnt[i]++;
+			#endif
 		}
 
 		/*@evm*/
@@ -276,6 +284,10 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 		val = (u16)evm[0];
 		intvl = phydm_find_intrvl(dm, val, dbg_i->evm_hist_th, size_th);
 		dbg_s->evm_1ss_hist[intvl]++;
+		
+		#ifdef PHYDM_AUTO_DEGBUG
+		dbg_s->evm_ss_sum[0] +=evm[0];
+		#endif
 
 		/*SNR Histogram*/
 		val = (u16)snr[0];
@@ -283,6 +295,11 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 		dbg_s->snr_1ss_hist[intvl]++;
 
 		dbg_s->rssi_1ss_cnt++;
+		
+		#ifdef PHYDM_AUTO_DEGBUG
+		dbg_s->pkt_cnt_t++;
+		#endif
+		
 	} else if (pktinfo->rate_ss == 2) {
 /*@===[2-SS]==================================================================*/
 		#if (defined(PHYDM_COMPILE_ABOVE_2SS))
@@ -290,11 +307,20 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			/*SNR & RSSI*/
 			dbg_s->snr_2ss_sum[i] += snr[i];
 			dbg_s->rssi_2ss_sum[i] += rssi[i];
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->snr_per_path_sum[i] += snr[i];
+			dbg_s->snr_per_path_cnt[i]++;
+			#endif
 		}
 
 		for (i = 0; i < pktinfo->rate_ss; i++) {
 			/*@evm*/
 			dbg_s->evm_2ss_sum[i] += evm[i];
+			
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->evm_ss_sum[i] += evm[i];
+			#endif
+			
 			/*@EVM Histogram*/
 			val = (u16)evm[i];
 			intvl = phydm_find_intrvl(dm, val, dbg_i->evm_hist_th,
@@ -308,6 +334,11 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			dbg_s->snr_2ss_hist[i][intvl]++;
 		}
 		dbg_s->rssi_2ss_cnt++;
+		
+		#ifdef PHYDM_AUTO_DEGBUG
+		dbg_s->pkt_cnt_t++;
+		#endif
+		
 		#endif
 	} else if (pktinfo->rate_ss == 3) {
 /*@===[3-SS]==================================================================*/
@@ -316,11 +347,20 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			/*SNR & RSSI*/
 			dbg_s->snr_3ss_sum[i] += snr[i];
 			dbg_s->rssi_3ss_sum[i] += rssi[i];
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->snr_per_path_sum[i] += snr[i];
+			dbg_s->snr_per_path_cnt[i]++;
+			#endif
 		}
 
 		for (i = 0; i < pktinfo->rate_ss; i++) {
 			/*@evm*/
 			dbg_s->evm_3ss_sum[i] += evm[i];
+			
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->evm_ss_sum[i] += evm[i];
+			#endif
+			
 			/*@EVM Histogram*/
 			val = (u16)evm[i];
 			intvl = phydm_find_intrvl(dm, val, dbg_i->evm_hist_th,
@@ -334,6 +374,11 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			dbg_s->snr_3ss_hist[i][intvl]++;
 		}
 		dbg_s->rssi_3ss_cnt++;
+		
+		#ifdef PHYDM_AUTO_DEGBUG
+		dbg_s->pkt_cnt_t++;
+		#endif
+		
 		#endif
 	} else if (pktinfo->rate_ss == 4) {
 /*@===[4-SS]==================================================================*/
@@ -342,12 +387,20 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			/*SNR & RSSI*/
 			dbg_s->snr_4ss_sum[i] += snr[i];
 			dbg_s->rssi_4ss_sum[i] += rssi[i];
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->snr_per_path_sum[i] += snr[i];
+			dbg_s->snr_per_path_cnt[i]++;
+			#endif
 		}
 
 		for (i = 0; i < pktinfo->rate_ss; i++) {
 			/*@evm*/
 			dbg_s->evm_4ss_sum[i] += evm[i];
-
+			
+			#ifdef PHYDM_AUTO_DEGBUG
+			dbg_s->evm_ss_sum[i] += evm[i];
+			#endif
+			
 			/*@EVM Histogram*/
 			val = (u16)evm[i];
 			intvl = phydm_find_intrvl(dm, val, dbg_i->evm_hist_th,
@@ -361,6 +414,11 @@ void phydm_avg_rssi_evm_snr(void *dm_void,
 			dbg_s->snr_4ss_hist[i][intvl]++;
 		}
 		dbg_s->rssi_4ss_cnt++;
+		
+		#ifdef PHYDM_AUTO_DEGBUG
+		dbg_s->pkt_cnt_t++;
+		#endif
+		
 		#endif
 	}
 }
@@ -3354,6 +3412,11 @@ void phydm_physts_dbg(void *dm_void, char input[][16], u32 *_used,
 		PHYDM_SSCANF(input[3], DCMD_DECIMAL, &var[2]);
 		#if (RTL8822E_SUPPORT)
 		phydm_set_agc_table_8822e(dm, (boolean)var[1], (u8)var[2]);
+		PDM_SNPF(out_len, used, output + used, out_len - used, "bt_is_linked = %d, agc table idx = %d\n",
+			     dm->bt_is_linked, dm->bt_iso_tbl_idx);
+		#endif
+		#if (RTL8822C_SUPPORT)
+		phydm_set_agc_table_8822c(dm, (boolean)var[1], (u8)var[2]);
 		PDM_SNPF(out_len, used, output + used, out_len - used, "bt_is_linked = %d, agc table idx = %d\n",
 			     dm->bt_is_linked, dm->bt_iso_tbl_idx);
 		#endif

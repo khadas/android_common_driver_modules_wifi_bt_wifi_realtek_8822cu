@@ -438,9 +438,6 @@ void	expire_timeout_chk(_adapter *padapter)
 		/* TBD: up layer timeout mechanism */
 		/* if (!mcfg->plink_timeout)
 			return; */
-#ifndef CONFIG_ACTIVE_KEEP_ALIVE_CHECK
-		return;
-#endif
 	}
 #endif
 
@@ -738,12 +735,18 @@ void	expire_timeout_chk(_adapter *padapter)
 
 				psta->keep_alive_trycnt++;
 				if (ret == _SUCCESS) {
+				#ifdef RTW_WKARD_KEEP_ALIVE_DROP_MAC
+					rtw_hal_macid_undrop(padapter, psta->cmn.mac_id);
+				#endif
 					RTW_INFO(FUNC_ADPT_FMT" asoc check, "MAC_FMT" is alive\n"
 						, FUNC_ADPT_ARG(padapter), MAC_ARG(psta->cmn.mac_addr));
 					psta->expire_to = pstapriv->expire_to;
 					psta->keep_alive_trycnt = 0;
 					continue;
 				} else if (psta->keep_alive_trycnt <= 3) {
+				#ifdef RTW_WKARD_KEEP_ALIVE_DROP_MAC
+					rtw_hal_macid_drop(padapter, psta->cmn.mac_id);
+				#endif
 					RTW_INFO(FUNC_ADPT_FMT" asoc check, "MAC_FMT" keep_alive_trycnt=%d\n"
 						, FUNC_ADPT_ARG(padapter) , MAC_ARG(psta->cmn.mac_addr), psta->keep_alive_trycnt);
 					psta->expire_to = 1;
@@ -964,7 +967,7 @@ void rtw_update_bmc_sta_tx_rate(_adapter *adapter)
 		goto _exit;
 	}
 
-	if (adapter->stapriv.asoc_sta_count <= 2)
+	if (!rtw_linked_check(adapter))
 		goto _exit;
 
 	tx_rate = rtw_ap_find_mini_tx_rate(adapter);
@@ -1526,7 +1529,7 @@ static void rtw_ap_check_scan(_adapter *padapter)
 
 	if (_TRUE == do_scan) {
 		RTW_INFO("%s : drv scans by itself and wait_completed\n", __func__);
-		rtw_drv_scan_by_self(padapter, reason);
+		rtw_drv_scan_by_self(padapter, reason, false);
 		rtw_scan_wait_completed(padapter);
 	}
 
@@ -1681,7 +1684,6 @@ void start_bss_network(_adapter *padapter, struct createbss_parm *parm)
 	WLAN_BSSID_EX *pnetwork_mlmeext = &(pmlmeinfo->network);
 	struct dvobj_priv *pdvobj = padapter->dvobj;
 	struct rf_ctl_t *rfctl = dvobj_to_rfctl(pdvobj);
-	s16 req_ch = REQ_CH_NONE, req_bw = REQ_BW_NONE, req_offset = REQ_OFFSET_NONE;
 	u8 u_ch = 0, u_bw, u_offset;
 	bool set_u_ch;
 	u8 doiqk = _FALSE;
@@ -1689,16 +1691,13 @@ void start_bss_network(_adapter *padapter, struct createbss_parm *parm)
 	u8 chbw_allow = _TRUE;
 	int i;
 	u8 ifbmp_ch_changed = 0;
-#ifdef CONFIG_MCC_MODE
-	u8 start_mcc_ret = NO_NEED_MCC;
+#ifdef CONFIG_BCN_CNT
+	u8 enable =1;
 #endif
 
-	if (parm->req_ch != 0) {
+	if (parm->ch_sel.ch != 0) {
 		/* bypass other setting, go checking ch, bw, offset */
 		mlme_act = MLME_OPCH_SWITCH;
-		req_ch = parm->req_ch;
-		req_bw = parm->req_bw;
-		req_offset = parm->req_offset;
 		goto chbw_decision;
 	} else {
 		/* request comes from upper layer */
@@ -1708,7 +1707,6 @@ void start_bss_network(_adapter *padapter, struct createbss_parm *parm)
 			mlme_act = MLME_MESH_STARTED;
 		else
 			rtw_warn_on(1);
-		req_ch = 0;
 		_rtw_memcpy(pnetwork_mlmeext, pnetwork, pnetwork->Length);
 	}
 
@@ -1767,8 +1765,8 @@ void start_bss_network(_adapter *padapter, struct createbss_parm *parm)
 
 chbw_decision:
 	ifbmp_ch_changed = rtw_ap_chbw_decision(padapter, parm->ifbmp, parm->excl_ifbmp
-						, req_ch, req_bw, req_offset
-						, &u_ch, &u_bw, &u_offset, &chbw_allow, &set_u_ch);
+		, &parm->ch_sel
+		, &u_ch, &u_bw, &u_offset, &chbw_allow, &set_u_ch);
 
 	for (i = 0; i < pdvobj->iface_nums; i++) {
 		if (!(parm->ifbmp & BIT(i)) || !pdvobj->padapters[i])
@@ -1784,10 +1782,12 @@ chbw_decision:
 		/* Set EDCA param reg after update cur_wireless_mode & update_capinfo */
 		if (pregpriv->wifi_spec == 1)
 			rtw_set_hw_wmm_param(pdvobj->padapters[i]);
+
+		rtw_ap_link_regu_forbid_update(GET_PRIMARY_LINK(pdvobj->padapters[i]), IFBMP_TO_IFLBMP(parm->excl_ifbmp), false);
 	}
 
 #if CONFIG_DFS && CONFIG_IEEE80211_BAND_5GHZ
-	rtw_dfs_rd_en_dec_on_mlme_act(padapter, NULL, mlme_act, parm->excl_ifbmp);
+	rtw_dfs_rd_en_dec_on_mlme_act(GET_PRIMARY_LINK(padapter), mlme_act, parm->excl_ifbmp);
 #endif
 
 #ifdef CONFIG_MCC_MODE
@@ -1810,25 +1810,22 @@ chbw_decision:
 	rtw_hal_mcc_issue_null_data(padapter, chbw_allow, 1);
 #endif /* CONFIG_MCC_MODE */
 
-	if (!IS_CH_WAITING(adapter_to_rfctl(padapter))) {
+	/* Don't trigger RFK if AP doesn't update beacon from hostapd in ECSA flow */
+	if (!IS_CH_WAITING(adapter_to_rfctl(padapter)) &&
+	    !IS_ECSA_WAIT_UPT_BCN(rfctl)) {
 		doiqk = _TRUE;
 		rtw_hal_set_hwreg(padapter , HW_VAR_DO_IQK , &doiqk);
 	}
 
-	if (set_u_ch
-		#ifdef CONFIG_MCC_MODE
-		|| (MCC_EN(padapter) && chbw_allow == _FALSE)
-		#endif
-	)
+	if (set_u_ch)
 		set_channel_bwmode(padapter, u_ch, u_offset, u_bw);
 
 	doiqk = _FALSE;
 	rtw_hal_set_hwreg(padapter , HW_VAR_DO_IQK , &doiqk);
 
 #ifdef CONFIG_MCC_MODE
-	start_mcc_ret = rtw_hal_set_mcc_setting_start_bss_network(padapter, chbw_allow);
 	/* after set_channel_bwmode for backup IQK */
-	if (start_mcc_ret == _FAIL) {
+	if (rtw_hal_set_mcc_setting_start_bss_network(padapter, chbw_allow) == _FAIL) {
 		/* MCC setting fail, update to buddy's channel */
 		rtw_mi_get_ch_setting_union_no_self(padapter, &u_ch, &u_bw, &u_offset);
 		pnetwork->Configuration.DSConfig = u_ch;
@@ -1849,9 +1846,6 @@ chbw_decision:
 				, padapter->mlmeextpriv.cur_ch_offset
 				, ht_option, 0);
 		}
-	} else if (start_mcc_ret == NO_NEED_MCC) {
-		RTW_INFO(FUNC_ADPT_FMT": NO_NEED_MCC\n"
-				, FUNC_ADPT_ARG(padapter));
 	}
 #endif
 
@@ -1939,7 +1933,7 @@ update_beacon:
 
 #endif /*CONFIG_SUPPORT_MULTI_BCN*/
 
-		#ifdef CONFIG_HW_P0_TSF_SYNC
+		#if defined(CONFIG_HW_P0_TSF_SYNC) || defined(CONFIG_TSF_SYNC_DRV_TRIGGER)
 		correct_TSF(padapter, mlme_act);
 		#endif
 	}
@@ -1949,7 +1943,7 @@ update_beacon:
 	_rtw_iface_undersurvey_chk(__func__, padapter);
 
 	/* send beacon */
-	if (rfctl->ap_csa_en == AP_CSA_DISABLE)
+	if (!IS_ECSA_WAIT_UPT_BCN(rfctl))
 		ResumeTxBeacon(padapter);
 
 	{
@@ -1986,6 +1980,14 @@ update_beacon:
 		RTW_INFO("Start token dispatch\n");
 	}
 #endif
+
+#ifdef CONFIG_BCN_CNT
+	if (!rtw_mi_get_ap_num(padapter))
+ 		padapter->is_first_ap = _TRUE;
+
+	if (pdvobj->bcn_cnt_trx_switch == TX_BCN_CNT && padapter->is_first_ap)
+		rtw_hal_set_hwreg(padapter, HW_VAR_TX_BCN_CNT, (u8 *)(&enable));
+#endif
 }
 
 int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
@@ -1999,7 +2001,7 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
 	int group_cipher, pairwise_cipher, gmcs;
 	u32 akm;
 	u8 mfp_opt = MFP_NO;
-	u8 channel, network_type;
+	u8 network_type;
 	u8 OUI1[] = {0x00, 0x50, 0xf2, 0x01};
 	u8 WMM_PARA_IE[] = {0x00, 0x50, 0xf2, 0x02, 0x01, 0x01};
 	HT_CAP_AMPDU_DENSITY best_ampdu_density;
@@ -2012,6 +2014,7 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
 	struct mlme_ext_priv *pmlmeext = &(padapter->mlmeextpriv);
 	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
 	struct rf_ctl_t *rfctl = adapter_to_rfctl(padapter);
+	u8 ch, bw, offset;
 	u8 rf_num = 0;
 	int ret_rm;
 	u8 buf[32];
@@ -2093,13 +2096,13 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
 #endif
 
 	/* chnnel */
-	channel = 0;
-	pbss_network->Configuration.Length = 0;
-	p = rtw_get_ie(ie + _BEACON_IE_OFFSET_, _DSSET_IE_, &ie_len, (pbss_network->IELength - _BEACON_IE_OFFSET_));
-	if (p && ie_len > 0)
-		channel = *(p + 2);
-
-	pbss_network->Configuration.DSConfig = channel;
+	rtw_ies_get_chbw(ie + _BEACON_IE_OFFSET_, pbss_network->IELength - _BEACON_IE_OFFSET_, &ch, &bw, &offset, 1, 1);
+	if (ch != 0)
+		pbss_network->Configuration.DSConfig = ch;
+	else if (pbss_network->Configuration.DSConfig != 0)
+		ch = pbss_network->Configuration.DSConfig;
+	else
+		rtw_warn_on(1);
 
 	/*	support rate ie & ext support ie & IElen & SupportedRates	*/
 	network_type = rtw_update_rate_bymode(pbss_network, pregistrypriv->wireless_mode);
@@ -2446,15 +2449,8 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
 
 		/* parsing HT_INFO_IE */
 		p = rtw_get_ie(ie + _BEACON_IE_OFFSET_, _HT_ADD_INFO_IE_, &ie_len, (pbss_network->IELength - _BEACON_IE_OFFSET_));
-		if (p && ie_len > 0) {
+		if (p && ie_len > 0)
 			pHT_info_ie = p;
-			if (channel == 0)
-				pbss_network->Configuration.DSConfig = GET_HT_OP_ELE_PRI_CHL(pHT_info_ie + 2);
-			else if (channel != GET_HT_OP_ELE_PRI_CHL(pHT_info_ie + 2)) {
-				RTW_INFO(FUNC_ADPT_FMT" ch inconsistent, DSSS:%u, HT primary:%u\n"
-					, FUNC_ADPT_ARG(padapter), channel, GET_HT_OP_ELE_PRI_CHL(pHT_info_ie + 2));
-			}
-		}
 	}
 #endif /* CONFIG_80211N_HT */
 	pmlmepriv->cur_network.network_type = network_type;
@@ -2482,6 +2478,9 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
 		HT_info_handler(padapter, (PNDIS_802_11_VARIABLE_IEs)pHT_info_ie);
 	}
 #endif
+
+	rtw_ies_remove_ie(BSS_EX_IES(pbss_network), &BSS_EX_IES_LEN(pbss_network), _BEACON_IE_OFFSET_
+		, WLAN_EID_TX_POWER_ENVELOPE, NULL, 0);
 
 #ifdef CONFIG_80211AC_VHT
 	pmlmepriv->vhtpriv.upper_layer_setting = _FALSE;
@@ -2540,15 +2539,13 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
 	}
 #endif /* CONFIG_80211N_HT */
 
-#ifdef CONFIG_ECSA
 	ie_len = get_supported_op_class(padapter, buf, sizeof(buf));
 	rtw_add_bcn_ie(padapter, pbss_network, EID_SupRegulatory, buf, ie_len);
-#endif
 
 	pbss_network->Length = get_WLAN_BSSID_EX_sz((WLAN_BSSID_EX *)pbss_network);
 
-	rtw_ies_get_chbw(pbss_network->IEs + _BEACON_IE_OFFSET_, pbss_network->IELength - _BEACON_IE_OFFSET_
-		, &pmlmepriv->ori_ch, &pmlmepriv->ori_bw, &pmlmepriv->ori_offset, 1, 1);
+	rtw_bss_get_chbw(pbss_network, &pmlmepriv->ori_ch, &pmlmepriv->ori_bw, &pmlmepriv->ori_offset, 1, 1);
+
 	rtw_warn_on(pmlmepriv->ori_ch == 0);
 
 	{
@@ -2563,6 +2560,9 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
 				return _FAIL;
 		}
 	}
+
+	rtw_hal_wait_tsf_update_restore_done(padapter, 500);
+
 	rtw_startbss_cmd(padapter, RTW_CMDF_WAIT_ACK);
 	{
 		int sk_band = RTW_GET_SCAN_BAND_SKIP(padapter);
@@ -2589,7 +2589,6 @@ void rtw_macaddr_acl_init(_adapter *adapter, u8 period)
 	struct wlan_acl_pool *acl;
 	_queue *acl_node_q;
 	int i;
-	_irqL irqL;
 
 	if (period >= RTW_ACL_PERIOD_NUM) {
 		rtw_warn_on(1);
@@ -2601,7 +2600,7 @@ void rtw_macaddr_acl_init(_adapter *adapter, u8 period)
 
 	_rtw_spinlock_init(&(acl_node_q->lock));
 
-	_enter_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinlock_bh(&(acl_node_q->lock));
 	_rtw_init_listhead(&(acl_node_q->queue));
 	acl->num = 0;
 	acl->mode = RTW_ACL_MODE_DISABLED;
@@ -2609,7 +2608,7 @@ void rtw_macaddr_acl_init(_adapter *adapter, u8 period)
 		_rtw_init_listhead(&acl->aclnode[i].list);
 		acl->aclnode[i].valid = _FALSE;
 	}
-	_exit_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinunlock_bh(&(acl_node_q->lock));
 }
 
 static void _rtw_macaddr_acl_deinit(_adapter *adapter, u8 period, bool clear_only)
@@ -2617,7 +2616,6 @@ static void _rtw_macaddr_acl_deinit(_adapter *adapter, u8 period, bool clear_onl
 	struct sta_priv *stapriv = &adapter->stapriv;
 	struct wlan_acl_pool *acl;
 	_queue *acl_node_q;
-	_irqL irqL;
 	_list *head, *list;
 	struct rtw_wlan_acl_node *acl_node;
 
@@ -2629,7 +2627,7 @@ static void _rtw_macaddr_acl_deinit(_adapter *adapter, u8 period, bool clear_onl
 	acl = &stapriv->acl_list[period];
 	acl_node_q = &acl->acl_node_q;
 
-	_enter_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinlock_bh(&(acl_node_q->lock));
 	head = get_list_head(acl_node_q);
 	list = get_next(head);
 	while (rtw_end_of_queue_search(head, list) == _FALSE) {
@@ -2642,12 +2640,12 @@ static void _rtw_macaddr_acl_deinit(_adapter *adapter, u8 period, bool clear_onl
 			acl->num--;
 		}
 	}
-	_exit_critical_bh(&(acl_node_q->lock), &irqL);
+	rtw_warn_on(acl->num);
+	_rtw_spinunlock_bh(&(acl_node_q->lock));
 
 	if (!clear_only)
 		_rtw_spinlock_free(&(acl_node_q->lock));
 
-	rtw_warn_on(acl->num);
 	acl->mode = RTW_ACL_MODE_DISABLED;
 }
 
@@ -2681,7 +2679,6 @@ void rtw_set_macaddr_acl(_adapter *adapter, u8 period, int mode)
 
 int rtw_acl_add_sta(_adapter *adapter, u8 period, const u8 *addr)
 {
-	_irqL irqL;
 	_list *list, *head;
 	u8 existed = 0;
 	int i = -1, ret = 0;
@@ -2699,7 +2696,7 @@ int rtw_acl_add_sta(_adapter *adapter, u8 period, const u8 *addr)
 	acl = &stapriv->acl_list[period];
 	acl_node_q = &acl->acl_node_q;
 
-	_enter_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinlock_bh(&(acl_node_q->lock));
 
 	head = get_list_head(acl_node_q);
 	list = get_next(head);
@@ -2739,22 +2736,20 @@ int rtw_acl_add_sta(_adapter *adapter, u8 period, const u8 *addr)
 	}
 
 release_lock:
-	_exit_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinunlock_bh(&(acl_node_q->lock));
 
 	if (!existed && (i < 0 || i >= NUM_ACL))
 		ret = -1;
 
-	RTW_INFO(FUNC_ADPT_FMT" p=%u "MAC_FMT" %s (acl_num=%d)\n"
-		 , FUNC_ADPT_ARG(adapter), period, MAC_ARG(addr)
-		, (existed ? "existed" : ((i < 0 || i >= NUM_ACL) ? "no room" : "added"))
-		 , acl->num);
+	RTW_INFO(FUNC_ADPT_FMT" p=%u "MAC_FMT" %s\n"
+		, FUNC_ADPT_ARG(adapter), period, MAC_ARG(addr)
+		, (existed ? "existed" : ((i < 0 || i >= NUM_ACL) ? "no room" : "added")));
 exit:
 	return ret;
 }
 
 int rtw_acl_remove_sta(_adapter *adapter, u8 period, const u8 *addr)
 {
-	_irqL irqL;
 	_list *list, *head;
 	int ret = 0;
 	struct rtw_wlan_acl_node *acl_node;
@@ -2772,7 +2767,7 @@ int rtw_acl_remove_sta(_adapter *adapter, u8 period, const u8 *addr)
 	acl = &stapriv->acl_list[period];
 	acl_node_q = &acl->acl_node_q;
 
-	_enter_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinlock_bh(&(acl_node_q->lock));
 
 	head = get_list_head(acl_node_q);
 	list = get_next(head);
@@ -2791,12 +2786,11 @@ int rtw_acl_remove_sta(_adapter *adapter, u8 period, const u8 *addr)
 		}
 	}
 
-	_exit_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinunlock_bh(&(acl_node_q->lock));
 
-	RTW_INFO(FUNC_ADPT_FMT" p=%u "MAC_FMT" %s (acl_num=%d)\n"
+	RTW_INFO(FUNC_ADPT_FMT" p=%u "MAC_FMT" %s\n"
 		 , FUNC_ADPT_ARG(adapter), period, MAC_ARG(addr)
-		 , is_baddr ? "clear all" : (match ? "match" : "no found")
-		 , acl->num);
+		 , is_baddr ? "clear all" : (match ? "match" : "no found"));
 
 exit:
 	return ret;
@@ -3341,165 +3335,150 @@ static void update_bcn_p2p_ie(_adapter *padapter)
 
 }
 
-static void ap_process_csa(_adapter *padapter)
+#ifdef CONFIG_ECSA
+static void ap_process_csa(struct _ADAPTER *a)
 {
-	struct mlme_ext_priv *pmlmeext = &(padapter->mlmeextpriv);
-	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
-	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
-	struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(a);
+	WLAN_BSSID_EX *pnetwork = &(a->mlmeextpriv.mlmext_info.network);
 #ifdef CONFIG_CONCURRENT_MODE
-	struct mlme_priv *pmlmepriv = &(padapter->mlmepriv);
+	struct mlme_priv *pmlmepriv;
 	_adapter *linking_adapter;
 #endif
 	u8 ifbmp = 0;
 
-	if (rfctl->ap_csa_switch_cnt != 0)
-		return;
-
-	/* Stop beacon until update beacon from hostapd */
-	bcn_control_cmd(padapter, 0);
+	rtw_remove_bcn_ie(a, pnetwork, WLAN_EID_SECONDARY_CHANNEL_OFFSET);
+	rtw_remove_bcn_ie(a, pnetwork, WLAN_EID_CHANNEL_SWITCH_WRAPPER);
 
 	if (rfctl->ap_csa_en == AP_SWITCH_CH_CSA) {
-		ifbmp = BIT(padapter->iface_id);
-		rtw_change_bss_chbw_cmd(padapter, 0, ifbmp, 0, rfctl->ap_csa_ch,
-					rfctl->ap_csa_ch_width, rfctl->ap_csa_ch_offset);
-		rfctl->ap_csa_en = CSA_IE_REMOVE;
+		/* Stop beacon until update beacon from hostapd, only CSA from cfg80211 will update */
+		bcn_control_cmd(a, 0);
+		rfctl->ap_csa_wait_update_bcn = CSA_WAIT_UPT_BCN;
+
+		ifbmp = BIT(a->iface_id);
+		rtw_change_bss_chbw_cmd(a, 0, ifbmp, 0, rfctl->ap_csa_ch,
+					rfctl->ap_csa_bw, rfctl->ap_csa_ch_offset);
+	} else if (rfctl->ap_csa_en == CORE_AP_SWITCH_CH_CSA) {
+		ifbmp = BIT(a->iface_id);
+		rtw_change_bss_chbw_cmd(a, 0, ifbmp, 0, rfctl->ap_csa_ch,
+				rfctl->ap_csa_bw, rfctl->ap_csa_ch_offset);
 	}
 #ifdef CONFIG_CONCURRENT_MODE
 	else if (rfctl->ap_csa_en == CSA_STA_JOINBSS) {
-		linking_adapter = rtw_mi_get_linking_adapter(padapter);
+		linking_adapter = rtw_mi_get_linking_adapter(a);
 		if (linking_adapter) {
-			rfctl->ap_csa_en = CSA_IE_REMOVE;
 			pmlmepriv = &(linking_adapter->mlmepriv);
-			rtw_joinbss_cmd(linking_adapter, &(pmlmepriv->candidate_network));
+			rtw_joinbss_cmd(linking_adapter, &(rfctl->csa_candidate_network));
 		} else {
+			rfctl->ap_csa_en = AP_CSA_DISABLE;
 			RTW_ERR("Can't find the linking STA\n");
 		}
 	}
 #endif
 }
 
-static u8 update_csa_ie(_adapter *padapter, bool *process_csa)
+static u8 _update_csa_ie(struct _ADAPTER *a)
 {
-	struct mlme_ext_priv *pmlmeext = &(padapter->mlmeextpriv);
-	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
-	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
-	struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
-	WLAN_BSSID_EX *pnetwork = &(pmlmeinfo->network);
-	sint ie_len = 0;
-	unsigned char	*pbuf;
-	u8 update = _FALSE;
-	u8 *ie = pnetwork->IEs;
-	u8 csa_data[WLAN_EID_CSA_IE_LEN] = {0};
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(a);
+	u8 chan = rfctl->ap_csa_ch;
+	u8 count = rfctl->ap_csa_switch_cnt;
+	WLAN_BSSID_EX *pnetwork = &(a->mlmeextpriv.mlmext_info.network);
+	u8 *ies = pnetwork->IEs + _BEACON_IE_OFFSET_;
+	sint ies_len = pnetwork->IELength - _BEACON_IE_OFFSET_;
+	u8 *csa_ie;
+	sint csa_ie_len;
 
-	if (rfctl->ap_csa_en == AP_CSA_DISABLE || rfctl->ap_csa_en == CSA_IE_REMOVE)
-		return update;
+	csa_ie = rtw_get_ie(ies, WLAN_EID_CHANNEL_SWITCH, &csa_ie_len, ies_len);
 
-	csa_data[CSA_NEW_CH] = rfctl->ap_csa_ch;
-	csa_data[CSA_SWITCH_COUNT] = rfctl->ap_csa_switch_cnt;
+	if (csa_ie && csa_ie_len == CSA_IE_LEN) {
+		if (count > 0) {
+			/* update CSA IE */
+		#ifdef DBG_CSA
+			RTW_INFO("CSA : "FUNC_ADPT_FMT" ch=%u, count=%u, update CSA IE\n",
+				FUNC_ADPT_ARG(a), chan, count);
+		#endif
 
-	pbuf = rtw_get_ie(ie + _BEACON_IE_OFFSET_, WLAN_EID_CHANNEL_SWITCH \
-		, &ie_len, (pnetwork->IELength - _BEACON_IE_OFFSET_));
+			csa_ie = csa_ie + 2;
+			csa_ie[2] = count;
+		} else {
+			/* remove CSA IE */
+			RTW_INFO("CSA : "FUNC_ADPT_FMT" ch=%u, count=%u, remove CSA IE\n",
+				FUNC_ADPT_ARG(a), chan, count);
 
-	if (pbuf && ie_len == WLAN_EID_CSA_IE_LEN && csa_data[CSA_SWITCH_COUNT] > 0) {
-		/* RTW_INFO("%s, ch=%d, switch_count=%d, update CSA IE\n", __FUNCTION__, 
-			csa_data[CSA_NEW_CH], csa_data[CSA_SWITCH_COUNT]); */
-		pbuf[4] = rfctl->ap_csa_switch_cnt;
-		update = _TRUE;
-	} else if (!pbuf && csa_data[CSA_SWITCH_COUNT] > 0) {
-		RTW_INFO("%s, ch=%d, switch_count=%d, add CSA IE\n", __FUNCTION__\
-			, csa_data[CSA_NEW_CH], csa_data[CSA_SWITCH_COUNT]);
-		rtw_add_bcn_ie(padapter, pnetwork, WLAN_EID_CHANNEL_SWITCH, csa_data, WLAN_EID_CSA_IE_LEN);
-		update = _TRUE;
-	} else if (pbuf && ie_len > 0 && csa_data[CSA_SWITCH_COUNT] == 0) {
-		RTW_INFO("%s, ch=%d, switch_count=%d, remove CSA IE\n", __FUNCTION__ \
-			, csa_data[CSA_NEW_CH], csa_data[CSA_SWITCH_COUNT]);
-
-		if (pbuf) {
-			rtw_remove_bcn_ie(padapter, pnetwork, WLAN_EID_CHANNEL_SWITCH);
-			update = _TRUE;
+			rtw_remove_bcn_ie(a, pnetwork, WLAN_EID_CHANNEL_SWITCH);
 		}
-
-		*process_csa = _TRUE;
-
+		return _TRUE;
 	} else {
-		RTW_INFO("%s, unexpected case\n", __FUNCTION__);
+		RTW_ERR("CSA : "FUNC_ADPT_FMT" unexpected case\n",
+				FUNC_ADPT_ARG(a));
+		return _FALSE;
 	}
+}
+
+static u8 _update_ecsa_ie(struct _ADAPTER *a)
+{
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(a);
+	u8 chan = rfctl->ap_csa_ch;
+	u8 count = rfctl->ap_csa_switch_cnt;
+	WLAN_BSSID_EX *pnetwork = &(a->mlmeextpriv.mlmext_info.network);
+	u8 *ies = pnetwork->IEs + _BEACON_IE_OFFSET_;
+	sint ies_len = pnetwork->IELength - _BEACON_IE_OFFSET_;
+	u8 *ecsa_ie;
+	sint ecsa_ie_len;
+
+	ecsa_ie = rtw_get_ie(ies, WLAN_EID_ECSA, &ecsa_ie_len, ies_len);
+
+	if (ecsa_ie && ecsa_ie_len == ECSA_IE_LEN) {
+		if (count > 0) {
+			/* update CSA IE */
+		#ifdef DBG_CSA
+			RTW_INFO("CSA : "FUNC_ADPT_FMT" ch=%u, count=%u, update ECSA IE\n",
+				FUNC_ADPT_ARG(a), chan, count);
+		#endif
+			ecsa_ie = ecsa_ie + 2;
+			ecsa_ie[3] = count;
+		} else {
+			/* remove ECSA IE */
+			RTW_INFO("CSA : "FUNC_ADPT_FMT" ch=%u, count=%u, remove ECSA IE\n",
+				FUNC_ADPT_ARG(a), chan, count);
+
+			rtw_remove_bcn_ie(a, pnetwork, WLAN_EID_ECSA);
+		}
+		return _TRUE;
+	} else {
+		RTW_ERR("CSA : "FUNC_ADPT_FMT" unexpected case\n",
+				FUNC_ADPT_ARG(a));
+		return _FALSE;
+	}
+}
+
+static u8 update_csa_ie(struct _ADAPTER *a)
+{
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(a);
+	bool update = _FALSE;
+
+	if (rfctl->ap_csa_en == AP_CSA_DISABLE || rfctl->ap_csa_remove_ie)
+		return _FALSE;
+
+	update = _update_csa_ie(a);
+
+	if (rtw_is_ecsa_enabled(a))
+		update |= _update_ecsa_ie(a);
+
+	if (update && rfctl->ap_csa_switch_cnt == 0) {
+		rfctl->ap_csa_remove_ie = true;
+		ap_process_csa(a);
+	}
+
+	if (rfctl->ap_csa_switch_cnt > 0)
+		rfctl->ap_csa_switch_cnt--;
 
 	return update;
 }
-
-static u8 update_ecsa_ie(_adapter *padapter, bool *process_ecsa)
-{
-	u8 update = _FALSE;
-#ifdef CONFIG_ECSA
-	struct mlme_ext_priv *pmlmeext = &(padapter->mlmeextpriv);
-	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
-	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
-	struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
-	WLAN_BSSID_EX *pnetwork = &(pmlmeinfo->network);
-	sint ie_len = 0;
-	unsigned char *pbuf;
-	u8 *ie = pnetwork->IEs;
-	u8 ecsa_data[WLAN_EID_ECSA_IE_LEN] = {0};
-
-	if (rfctl->ap_csa_en == AP_CSA_DISABLE || rfctl->ap_csa_en == CSA_IE_REMOVE)
-		return update;
-
-	pbuf = rtw_get_ie(ie + _BEACON_IE_OFFSET_, WLAN_EID_ECSA,
-			  &ie_len, (pnetwork->IELength - _BEACON_IE_OFFSET_));
-
-	if (pbuf && ie_len == WLAN_EID_ECSA_IE_LEN && rfctl->ap_csa_switch_cnt > 0) {
-		/* RTW_INFO("%s, ch=%d, switch_count=%d, update ECSA IE\n", __func__,
-			rfctl->ap_csa_ch, rfctl->ap_csa_switch_cnt); */
-		pbuf[ECSA_SWITCH_COUNT + 2] = rfctl->ap_csa_switch_cnt;
-		update = _TRUE;
-
-	} else if (!pbuf && rfctl->ap_csa_switch_cnt > 0) {
-
-		RTW_INFO("%s, ch=%d, switch_count=%d, add ECSA IE\n", __func__,
-			 rfctl->ap_csa_ch, rfctl->ap_csa_switch_cnt);
-
-		ecsa_data[ECSA_OP_CLASS] = rtw_get_op_class_by_chbw(rfctl->ap_csa_ch,
-								    rfctl->csa_ch_width,
-								    rfctl->csa_ch_offset);
-		ecsa_data[ECSA_NEW_CH] = rfctl->ap_csa_ch;
-		ecsa_data[ECSA_SWITCH_COUNT] = rfctl->ap_csa_switch_cnt;
-
-		rtw_add_bcn_ie(padapter, pnetwork, WLAN_EID_ECSA,
-			       ecsa_data, WLAN_EID_ECSA_IE_LEN);
-		update = _TRUE;
-
-	} else if (pbuf && ie_len > 0 && rfctl->ap_csa_switch_cnt == 0) {
-		RTW_INFO("%s, ch=%d, switch_count=%d, remove ECSA IE\n", __func__,
-			 rfctl->ap_csa_ch, rfctl->ap_csa_switch_cnt);
-
-		if (pbuf) {
-			rtw_remove_bcn_ie(padapter, pnetwork, WLAN_EID_ECSA);
-			update = _TRUE;
-		}
-
-		*process_ecsa = _TRUE;
-
-	} else {
-		RTW_INFO("%s, unexpected case\n", __FUNCTION__);
-	}
 #endif /* CONFIG_ECSA */
-	return update;
-}
-
 
 static void update_bcn_vendor_spec_ie(_adapter *padapter, u8 *oui)
 {
-
-#ifdef CONFIG_MCC_MODE
-	if (MCC_EN(padapter)) {
-		if (!rtw_hal_check_mcc_status(padapter, MCC_STATUS_DOING_MCC))
-			RTW_INFO("%s\n", __FUNCTION__);
-	}
-#else
 	RTW_INFO("%s\n", __FUNCTION__);
-#endif
 
 	if (_rtw_memcmp(RTW_WPA_OUI, oui, 4))
 		update_bcn_wpa_ie(padapter);
@@ -3538,6 +3517,16 @@ void _update_beacon(_adapter *padapter, u8 ie_id, u8 *oui, u8 tx, u8 flags, cons
 		update_BCNTIM(padapter);
 		break;
 
+#ifdef CONFIG_80211D
+	case WLAN_EID_COUNTRY:
+		rtw_rfctl_sync_country_ie(adapter_to_rfctl(padapter)
+			, pmlmeext->cur_channel > 14 ? BAND_ON_5G : BAND_ON_24G
+			, BSS_EX_IES(&(pmlmeext->mlmext_info.network))
+			, &BSS_EX_IES_LEN(&(pmlmeext->mlmext_info.network))
+			, _BEACON_IE_OFFSET_);
+		break;
+#endif
+
 #ifdef CONFIG_ACTIVE_TPC_REPORT
 	case WLAN_EID_TPC_REPORT:
 		updated = rtw_update_bss_tpc_report(padapter, &(pmlmeext->mlmext_info.network));
@@ -3567,27 +3556,11 @@ void _update_beacon(_adapter *padapter, u8 ie_id, u8 *oui, u8 tx, u8 flags, cons
 		updated |= rtw_mesh_update_bss_forwarding_state(padapter, &(pmlmeext->mlmext_info.network));
 		break;
 #endif
+#ifdef CONFIG_ECSA
 	case WLAN_EID_CHANNEL_SWITCH:
-	{
-		struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
-		struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
-		bool process_csa = _FALSE;
-		bool process_ecsa = _FALSE;
-		u8 updated_csa = _FALSE;
-		u8 updated_ecsa = _FALSE;
-
-		updated_csa = update_csa_ie(padapter, &process_csa);
-		updated_ecsa = update_ecsa_ie(padapter,&process_ecsa);
-
-		if (process_csa || process_ecsa)
-			ap_process_csa(padapter);
-
-		if ((updated_csa || updated_ecsa) && rfctl->ap_csa_switch_cnt > 0) {
-			rfctl->ap_csa_switch_cnt--;
-			updated = _TRUE;
-		}
+		updated |= update_csa_ie(padapter);
 		break;
-	}
+#endif
 	case _VENDOR_SPECIFIC_IE_:
 		update_bcn_vendor_spec_ie(padapter, oui);
 		break;
@@ -4448,9 +4421,14 @@ void stop_ap_mode(_adapter *padapter)
 	struct sta_info *psta = NULL;
 	struct mlme_priv *pmlmepriv = &(padapter->mlmepriv);
 	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
-#ifdef CONFIG_SUPPORT_MULTI_BCN
+#if defined(CONFIG_SUPPORT_MULTI_BCN) || defined(CONFIG_BCN_CNT)
 	struct dvobj_priv *pdvobj = padapter->dvobj;
+#endif
+#ifdef CONFIG_SUPPORT_MULTI_BCN
 	_irqL irqL;
+#endif
+#ifdef CONFIG_BCN_CNT
+	u8 disable = 0;
 #endif
 
 	RTW_INFO("%s -"ADPT_FMT"\n", __func__, ADPT_ARG(padapter));
@@ -4560,56 +4538,19 @@ void stop_ap_mode(_adapter *padapter)
 	/* Disable beacon early interrupt IMR of AP mode */
 	rtw_hal_set_ap_bcn_imr_cmd(padapter, 0);
 #endif
+
+#ifdef CONFIG_BCN_CNT
+	if (pdvobj->bcn_cnt_trx_switch == TX_BCN_CNT && padapter->is_first_ap) {
+            rtw_hal_set_hwreg(padapter, HW_VAR_TX_BCN_CNT, (u8 *)(&disable));
+            rtw_reset_bcn_cnt_info(padapter);
+	}
+
+	if (padapter->is_first_ap)
+		 padapter->is_first_ap = 0;
+#endif
 }
 
 #endif /* CONFIG_NATIVEAP_MLME */
-
-static void rtw_csa_ap_update_sta_rainfo(_adapter *adapter,
-	struct sta_info *psta, const struct sta_info *ap_self_psta)
-{
-	#ifdef CONFIG_80211AC_VHT
-	u8 vht_enable = ap_self_psta->vhtpriv.vht_option;
-	#endif
-
-	psta->cmn.bw_mode = adapter->mlmeextpriv.cur_bwmode;
-	psta->htpriv.ch_offset = adapter->mlmeextpriv.cur_ch_offset;
-	#ifdef CONFIG_80211AC_VHT
-	psta->vhtpriv.vht_option = vht_enable;
-	psta->cmn.ra_info.is_vht_enable = vht_enable;
-	#endif
-}
-
-void rtw_csa_update_clients_ramask(_adapter *adapter)
-{
-	struct sta_priv *pstapriv = &adapter->stapriv;
-	struct sta_info *psta;
-	struct wlan_network *cur_network = &(adapter->mlmepriv.cur_network);
-	const struct sta_info *ap_self_psta = rtw_get_stainfo(pstapriv, cur_network->network.MacAddress);
-	const struct sta_info *bmc_psta = rtw_get_bcmc_stainfo(adapter);
-	_list *plist, *phead;
-	_irqL irqL;
-	u8 i;
-
-	RTW_INFO("csa : "FUNC_ADPT_FMT"\n", FUNC_ADPT_ARG(adapter));
-	/* update RA mask of all clients */
-	_enter_critical_bh(&pstapriv->sta_hash_lock, &irqL);
-	for (i = 0; i < NUM_STA; i++) {
-		phead = &(pstapriv->sta_hash[i]);
-		plist = get_next(phead);
-
-		while ((rtw_end_of_queue_search(phead, plist)) == _FALSE) {
-			psta = LIST_CONTAINOR(plist, struct sta_info, hash_list);
-			plist = get_next(plist);
-
-			if (psta && psta != ap_self_psta && psta != bmc_psta) {
-				rtw_csa_ap_update_sta_rainfo(adapter, psta, ap_self_psta);
-				/* update RA mask */
-				rtw_dm_ra_mask_wk_cmd(adapter, psta);
-			}
-		}
-	}
-	_exit_critical_bh(&pstapriv->sta_hash_lock, &irqL);
-}
 
 void rtw_ap_update_bss_chbw(_adapter *adapter, WLAN_BSSID_EX *bss, u8 ch, u8 bw, u8 offset)
 {
@@ -4618,6 +4559,12 @@ void rtw_ap_update_bss_chbw(_adapter *adapter, WLAN_BSSID_EX *bss, u8 ch, u8 bw,
 #ifdef CONFIG_80211AC_VHT
 	struct vht_priv *vhtpriv = &adapter->mlmepriv.vhtpriv;
 #endif
+
+#ifdef CONFIG_80211D
+	rtw_rfctl_sync_country_ie(adapter_to_rfctl(adapter), ch > 14 ? BAND_ON_5G : BAND_ON_24G
+		, BSS_EX_IES(bss), &BSS_EX_IES_LEN(bss), _BEACON_IE_OFFSET_);
+#endif
+
 	{
 		u8 *p;
 		int ie_len;
@@ -4789,9 +4736,9 @@ static u8 rtw_ap_update_chbw_by_ifbmp(struct dvobj_priv *dvobj, u8 ifbmp
 				|| mlmeext->cur_bwmode != dec_bw[i]
 				|| mlmeext->cur_ch_offset != dec_offset[i])
 		) {
-			if (rtw_linked_check(iface) == _TRUE) {
-				if (rfctl->ap_csa_en == AP_CSA_DISABLE)
-					rtw_sta_flush(iface, _FALSE);
+			if (rtw_linked_check(iface) == _TRUE &&
+			    !IS_ECSA_RUNNING(iface)) {
+				rtw_sta_flush(iface, _FALSE);
 			}
 		}
 
@@ -4805,61 +4752,34 @@ static u8 rtw_ap_update_chbw_by_ifbmp(struct dvobj_priv *dvobj, u8 ifbmp
 	return ifbmp_ch_changed;
 }
 
-static u8 rtw_ap_ch_specific_chk(_adapter *adapter, u8 ch, u8 *bw, u8 *offset, const char *caller)
+static enum regu_forbid_rsn rtw_ap_ch_specific_chk(_adapter *adapter
+	, enum band_type band, u8 ch, u8 *bw, u8 *offset)
 {
 	struct rf_ctl_t *rfctl = adapter_to_rfctl(adapter);
-	struct rtw_chset *chset = adapter_to_chset(adapter);
-	int ch_idx;
-	u8 ret = _SUCCESS;
+	enum regu_forbid_rsn ret;
 
-	ch_idx = rtw_chset_search_ch(chset, ch);
-	if (ch_idx < 0) {
-		RTW_WARN("%s ch:%u doesn't fit in chplan\n", caller, ch);
-		ret = _FAIL;
-		goto exit;
-	}
-	if (chset->chs[ch_idx].flags & RTW_CHF_NO_IR) {
-		RTW_WARN("%s ch:%u is passive\n", caller, ch);
-		ret = _FAIL;
-		goto exit;
-	}
+	while (1) {
+		ret = rtw_rfctl_regu_forbid_bss_rsn(rfctl, band, ch, *bw, *offset, true);
+		if (ret == REGU_FORBID_NONE)
+			break;
 
-	rtw_adjust_chbw(adapter, ch, bw, offset);
-
-	if (!rtw_get_offset_by_chbw(ch, *bw, offset)) {
-		RTW_WARN("%s %u,%u has no valid offset\n", caller, ch, *bw);
-		ret = _FAIL;
-		goto exit;
-	}
-
-	while (!rtw_chset_is_chbw_valid(chset, ch, *bw, *offset, 0, 0)
-		|| (!rtw_rfctl_radar_detect_supported(rfctl) && rtw_chset_is_dfs_chbw(chset, ch, *bw, *offset))
-	) {
 		if (*bw > CHANNEL_WIDTH_20)
 			(*bw)--;
 		if (*bw == CHANNEL_WIDTH_20) {
-			*offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
+			*offset = CHAN_OFFSET_NO_EXT;
 			break;
 		}
 	}
 
-	if (!rtw_rfctl_radar_detect_supported(rfctl) && rtw_chset_is_dfs_chbw(chset, ch, *bw, *offset)) {
-		RTW_WARN("%s DFS channel %u can't be used\n", caller, ch);
-		ret = _FAIL;
-		goto exit;
-	}
-
-exit:
 	return ret;
 }
 
 u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
-	, s16 req_ch, s8 req_bw, s8 req_offset
+	, const struct bss_ch_sel_req *req
 	, u8 *ch, u8 *bw, u8 *offset, u8 *chbw_allow, bool *set_u_ch)
 {
 	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
 	struct rtw_chset *chset = adapter_to_chset(adapter);
-	struct rf_ctl_t *rfctl = adapter_to_rfctl(adapter);
 	bool ch_avail = _FALSE;
 	u8 cur_ie_ch[CONFIG_IFACE_NUMBER] = {0};
 	u8 cur_ie_bw[CONFIG_IFACE_NUMBER] = {0};
@@ -4874,7 +4794,9 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 	struct mi_state mstate_others;
 	u8 ifbmp_others = 0xFF & ~ifbmp & ~excl_ifbmp;
 	u8 ifbmp_ch_changed = 0;
-	bool ifbmp_all_mesh = 0;
+#ifdef CONFIG_RTW_MESH
+	bool ifbmp_all_mesh;
+#endif
 	_adapter *iface;
 	int i;
 
@@ -4888,8 +4810,8 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 	ifbmp_all_mesh = i >= dvobj->iface_nums ? 1 : 0;
 #endif
 
-	RTW_INFO("%s ifbmp:0x%02x excl_ifbmp:0x%02x req:%d,%d,%d\n", __func__
-		, ifbmp, excl_ifbmp, req_ch, req_bw, req_offset);
+	RTW_INFO("%s ifbmp:0x%02x excl_ifbmp:0x%02x req:%d,%d,%d,%d\n", __func__
+		, ifbmp, excl_ifbmp, req->band, req->ch, req->bw, req->offset);
 	rtw_mi_status_by_ifbmp(dvobj, ifbmp, &mstate);
 	rtw_mi_status_by_ifbmp(dvobj, ifbmp_others, &mstate_others);
 	RTW_INFO("%s others ld_sta_num:%u, lg_sta_num:%u, ap_num:%u, mesh_num:%u\n"
@@ -4904,26 +4826,25 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 		network = &(mlmeext->mlmext_info.network);
 
 		/* get current IE channel settings */
-		rtw_ies_get_chbw(BSS_EX_TLV_IES(network), BSS_EX_TLV_IES_LEN(network)
-			, &cur_ie_ch[i], &cur_ie_bw[i], &cur_ie_offset[i], 1, 1);
+		rtw_bss_get_chbw(network, &cur_ie_ch[i], &cur_ie_bw[i], &cur_ie_offset[i], 1, 1);
 
 		/* prepare temporary channel setting decision */
-		if (req_ch == 0) {
+		if (req->ch == 0) {
 			/* request comes from upper layer, use cur_ie values */
 			dec_ch[i] = cur_ie_ch[i];
 			dec_bw[i] = cur_ie_bw[i];
 			dec_offset[i] = cur_ie_offset[i];
 		} else {
 			/* use chbw of cur_ie updated with specifying req as temporary decision */
-			dec_ch[i] = (req_ch <= REQ_CH_NONE) ? cur_ie_ch[i] : req_ch;
-			if (req_bw <= REQ_BW_NONE) {
-				if (req_bw == REQ_BW_ORI)
+			dec_ch[i] = (req->ch <= REQ_CH_NONE) ? cur_ie_ch[i] : req->ch;
+			if (req->bw <= REQ_BW_NONE) {
+				if (req->bw == REQ_BW_ORI)
 					dec_bw[i] = iface->mlmepriv.ori_bw;
 				else
 					dec_bw[i] = cur_ie_bw[i];
 			} else
-				dec_bw[i] = req_bw;
-			dec_offset[i] = (req_offset <= REQ_OFFSET_NONE) ? cur_ie_offset[i] : req_offset;
+				dec_bw[i] = req->bw;
+			dec_offset[i] = (req->offset <= REQ_OFFSET_NONE) ? cur_ie_offset[i] : req->offset;
 		}
 	}
 
@@ -4936,7 +4857,7 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 	}
 
 #ifdef CONFIG_MCC_MODE
-	if (MCC_EN(adapter) && req_ch == 0) {
+	if (MCC_EN(adapter) && req->ch == 0) {
 		if (rtw_hal_check_mcc_status(adapter, MCC_STATUS_DOING_MCC)) {
 			u8 if_id = adapter->iface_id;
 
@@ -4972,11 +4893,11 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 				continue;
 			iface = dvobj->padapters[i];
 
-			rtw_adjust_chbw(iface, dec_ch[i], &dec_bw[i], &dec_offset[i]);
 			#ifdef CONFIG_RTW_MESH
 			if (MLME_IS_MESH(iface))
-				rtw_mesh_adjust_chbw(dec_ch[i], &dec_bw[i], &dec_offset[i]);
+				dec_bw[i] = rtw_mesh_adjust_2g_bw(dec_ch[i], dec_bw[i], dec_offset[i]);
 			#endif
+			rtw_adjust_chbw(iface, dec_ch[i], &dec_bw[i], &dec_offset[i]);
 
 			if (rtw_is_chbw_grouped(u_ch, u_bw, u_offset, dec_ch[i], dec_bw[i], dec_offset[i])) {
 				rtw_chset_sync_chbw(chset
@@ -5017,11 +4938,11 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 				continue;
 			iface = dvobj->padapters[i];
 
-			rtw_adjust_chbw(iface, u_ch, &dec_bw[i], &dec_offset[i]);
 			#ifdef CONFIG_RTW_MESH
 			if (MLME_IS_MESH(iface))
-				rtw_mesh_adjust_chbw(u_ch, &dec_bw[i], &dec_offset[i]);
+				dec_bw[i] = rtw_mesh_adjust_2g_bw(u_ch, dec_bw[i], dec_offset[i]);
 			#endif
+			rtw_adjust_chbw(iface, u_ch, &dec_bw[i], &dec_offset[i]);
 
 			#ifdef CONFIG_MCC_MODE
 			if (MCC_EN(iface)) {
@@ -5041,7 +4962,7 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 			}
 			#endif /* CONFIG_MCC_MODE */
 
-			if (req_ch == 0 && dec_bw[i] > u_bw
+			if (req->ch == 0 && dec_bw[i] > u_bw
 				&& rtw_chset_is_dfs_chbw(chset, u_ch, u_bw, u_offset)
 			) {
 				/* request comes from upper layer, prevent from additional channel waiting */
@@ -5060,14 +4981,13 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 
 	} else {
 		/* autonomous decision */
-		u8 ori_ch = 0, ori_offset = CHAN_OFFSET_NO_EXT;
-		u8 max_bw;
-		bool by_int_info;
+		u8 ori_u_bw, ori_u_offset;
+		enum regu_forbid_rsn regu_forbid;
 
 		/* autonomous decision, not need MCC */
 		*chbw_allow = _TRUE;
 
-		if (req_ch <= REQ_CH_NONE) /* channel is not specified */
+		if (req->ch <= REQ_CH_NONE) /* channel is not specified */
 			goto choose_chbw;
 
 		/* get tmp dec union of ifbmp */
@@ -5095,79 +5015,37 @@ u8 rtw_ap_chbw_decision(_adapter *adapter, u8 ifbmp, u8 excl_ifbmp
 
 		#ifdef CONFIG_RTW_MESH
 		/* if ifbmp are all mesh, apply bw restriction */
-		if (ifbmp_all_mesh)
-			rtw_mesh_adjust_chbw(u_ch, &u_bw, &u_offset);
+		if (ifbmp_all_mesh) {
+			u_bw = rtw_mesh_adjust_2g_bw(u_ch, u_bw, u_offset);
+			if (u_bw == CHANNEL_WIDTH_20)
+				u_offset = CHAN_OFFSET_NO_EXT;
+		}
 		#endif
 
 		RTW_INFO("%s ifbmp:0x%02x tmp union:%u,%u,%u\n", __func__, ifbmp, u_ch, u_bw, u_offset);
 
 		/* check if tmp dec union is usable */
-		if (rtw_ap_ch_specific_chk(adapter, u_ch, &u_bw, &u_offset, __func__) == _FAIL) {
+		ori_u_bw = u_bw;
+		ori_u_offset = u_offset;
+		regu_forbid = rtw_ap_ch_specific_chk(adapter, rtw_get_band_type(u_ch), u_ch, &u_bw, &u_offset);
+		if (regu_forbid != REGU_FORBID_NONE) {
 			/* channel can't be used */
-			if (req_ch > 0) {
-				/* specific channel and not from IE => don't change channel setting */
-				goto exit;
-			}
-			goto choose_chbw;
-		} else if (rtw_chset_is_chbw_non_ocp(chset, u_ch, u_bw, u_offset)) {
-			RTW_WARN("%s DFS channel %u,%u under non ocp\n", __func__, u_ch, u_bw);
-			if (req_ch > 0 && req_bw > REQ_BW_NONE) {
-				/* change_chbw with specific channel and specific bw, goto update_bss_chbw directly */
+			u_bw = ori_u_bw;
+			u_offset = ori_u_offset;
+			RTW_WARN("%s ifbmp:0x%02x tmp union %u,%u,%u can't be used rsn:%s\n", __func__
+				, ifbmp, u_ch, u_bw, u_offset, regu_forbid_rsn_str(regu_forbid));
+			if (req->ch > 0) { /* change_chbw with specific channel */
+				if (regu_forbid == REGU_FORBID_INVALID)
+					goto exit;
 				goto update_bss_chbw;
 			}
+			goto choose_chbw;
 		} else
 			goto update_bss_chbw;
 
 choose_chbw:
-		by_int_info = req_ch == REQ_CH_INT_INFO ? 1 : 0;
-		req_ch = req_ch > 0 ? req_ch : 0;
-		max_bw = req_bw > REQ_BW_NONE ? req_bw : CHANNEL_WIDTH_20;
-		for (i = 0; i < dvobj->iface_nums; i++) {
-			if (!(ifbmp & BIT(i)) || !dvobj->padapters[i])
-				continue;
-			iface = dvobj->padapters[i];
-			mlmeext = &(iface->mlmeextpriv);
-
-			if (req_bw <= REQ_BW_NONE) {
-				if (req_bw == REQ_BW_ORI) {
-					if (max_bw < iface->mlmepriv.ori_bw)
-						max_bw = iface->mlmepriv.ori_bw;
-				} else {
-					if (max_bw < cur_ie_bw[i])
-						max_bw = cur_ie_bw[i];
-				}
-			}
-
-			if (MSTATE_AP_NUM(&mstate) || MSTATE_MESH_NUM(&mstate)) {
-				if (ori_ch == 0) {
-					ori_ch = mlmeext->cur_channel;
-					ori_offset = mlmeext->cur_ch_offset;
-				} else if (ori_ch != mlmeext->cur_channel) {
-					rtw_warn_on(1);
-				} else if (mlmeext->cur_ch_offset != CHAN_OFFSET_NO_EXT) {
-					if (ori_offset == CHAN_OFFSET_NO_EXT)
-						ori_offset = mlmeext->cur_ch_offset;
-					else if (ori_offset != mlmeext->cur_ch_offset)
-						rtw_warn_on(1);
-				}
-			} else {
-				if (ori_ch == 0) {
-					ori_ch = cur_ie_ch[i];
-					ori_offset = cur_ie_offset[i];
-				} else if (ori_ch != cur_ie_ch[i]) {
-					rtw_warn_on(1);
-				} else if (cur_ie_offset[i] != CHAN_OFFSET_NO_EXT) {
-					if (ori_offset == CHAN_OFFSET_NO_EXT)
-						ori_offset = cur_ie_offset[i];
-					else if (ori_offset != cur_ie_offset[i])
-						rtw_warn_on(1);
-				}
-			}
-		}
-		req_offset = req_offset > REQ_OFFSET_NONE ? req_offset : CHAN_OFFSET_NO_EXT;
-
-		ch_avail = rtw_rfctl_choose_chbw(rfctl, req_ch, max_bw, req_offset
-			, ori_ch, ori_offset, &u_ch, &u_bw, &u_offset, by_int_info, ifbmp_all_mesh, __func__);
+		ch_avail = rtw_choose_bss_bchbw_iflbmp(dvobj, ALINK_GET_HWBAND(GET_PRIMARY_LINK(adapter))
+			, IFBMP_TO_IFLBMP(ifbmp), req, NULL, &u_ch, &u_bw, &u_offset, __func__);
 		if (ch_avail == _FALSE)
 			goto exit;
 
@@ -5180,15 +5058,14 @@ update_bss_chbw:
 			dec_ch[i] = u_ch;
 			if (dec_bw[i] > u_bw)
 				dec_bw[i] = u_bw;
+			#ifdef CONFIG_RTW_MESH
+			if (MLME_IS_MESH(iface))
+				dec_bw[i] = rtw_mesh_adjust_2g_bw(dec_ch[i], dec_bw[i], dec_offset[i]);
+			#endif
 			if (dec_bw[i] == CHANNEL_WIDTH_20)
 				dec_offset[i] = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
 			else
 				dec_offset[i] = u_offset;
-
-			#ifdef CONFIG_RTW_MESH
-			if (MLME_IS_MESH(iface))
-				rtw_mesh_adjust_chbw(dec_ch[i], &dec_bw[i], &dec_offset[i]);
-			#endif
 		}
 
 		*set_u_ch = _TRUE;
@@ -6280,7 +6157,7 @@ void rtw_issue_action_token_req(_adapter *padapter, struct sta_info *pstat)
 	WLAN_BSSID_EX *pnetwork = &(pmlmeinfo->network);
 
 
-	if (adapter_is_tx_blocked_by_ch_waiting(padapter))
+	if (adapter_regu_block_tx(padapter))
 		return;
 
 	RTW_DBG("%s: %6ph\n", __FUNCTION__, pstat->cmn.mac_addr);
@@ -6323,5 +6200,40 @@ void rtw_issue_action_token_req(_adapter *padapter, struct sta_info *pstat)
 
 }
 #endif	/* CONFIG_RTW_TOKEN_BASED_XMIT */
+
+bool rtw_ap_link_regu_forbid_apply(struct _ADAPTER_LINK *alink, bool forbid, bool enqueue)
+{
+	if (forbid) {
+		if (!LINK_MLME_IS_REGU_FORBID(alink)) {
+			SET_LINK_MLME_STATE(alink, WIFI_REGU_FORBID);
+			if (LINK_MLME_IS_ASOC(alink))
+				rtw_sta_flush(alink->adapter, enqueue);
+			rtw_link_hal_core_stop_beacon(alink, forbid, enqueue ? 0 : RTW_CMDF_DIRECTLY);
+			return true;
+		}
+	} else {
+		if (LINK_MLME_IS_REGU_FORBID(alink)) {
+			_CLR_LINK_MLME_STATE_(alink, WIFI_REGU_FORBID);
+			rtw_link_hal_core_stop_beacon(alink, forbid, enqueue ? 0 : RTW_CMDF_DIRECTLY);
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool rtw_ap_link_regu_forbid_update(struct _ADAPTER_LINK *alink, u32 excl_iflbmp, bool enqueue)
+{
+	struct dvobj_priv *dvobj = adapter_to_dvobj(alink->adapter);
+	u32 lgd_sta_iflbmp = rtw_mi_get_lgd_sta_iflbmp_by_hwband(dvobj, alink->wrlink->hw_band) & ~excl_iflbmp;
+
+	return rtw_ap_link_regu_forbid_apply(alink
+		, rtw_rfctl_is_regu_forbid_bss(adapter_to_rfctl(alink->adapter)
+			, ALINK_GET_BAND(alink), ALINK_GET_CH(alink)
+			, ALINK_GET_BW(alink), ALINK_GET_OFFSET(alink)
+			, !lgd_sta_iflbmp)
+		, enqueue);
+}
+
 #endif	/* CONFIG_AP_MODE */
 

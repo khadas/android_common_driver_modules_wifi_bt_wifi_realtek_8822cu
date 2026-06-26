@@ -28,6 +28,7 @@ void sreset_init_value(_adapter *padapter)
 	psrtpriv->Wifi_Error_Status = WIFI_STATUS_SUCCESS;
 	psrtpriv->last_tx_time = 0;
 	psrtpriv->last_tx_complete_time = 0;
+	psrtpriv->user_cmd_running = _FALSE;
 #endif
 }
 void sreset_reset_value(_adapter *padapter)
@@ -288,16 +289,21 @@ void sreset_reset(_adapter *padapter)
 
 	RTW_INFO("%s\n", __FUNCTION__);
 
-	psrtpriv->Wifi_Error_Status = WIFI_STATUS_SUCCESS;
+	if (!rtw_is_hw_init_completed(padapter)) {
+		RTW_INFO("hardware init not yet done\n");
+		return;
+	}
 
-	if (!rtw_is_hw_init_completed(padapter)){
-                RTW_INFO("hardware init not yet done\n");
-                return;
-        }
+	psrtpriv->Wifi_Error_Status = WIFI_STATUS_SUCCESS;
 
 #ifdef CONFIG_LPS
 	rtw_set_ps_mode(padapter, PS_MODE_ACTIVE, 0, 0, "SRESET");
 #endif/* #ifdef CONFIG_LPS */
+	if (psrtpriv->user_cmd_running) {
+		RTW_INFO("%s User command is running! Abort!\n", __FUNCTION__);
+		return;
+	}
+	init_completion(&psrtpriv->sreset_done);
 
 	_enter_pwrlock(&pwrpriv->lock);
 
@@ -348,5 +354,7 @@ void sreset_reset(_adapter *padapter)
 
 	psrtpriv->self_dect_fw = _FALSE;
 	psrtpriv->rx_cnt = 0;
+
+	complete_all(&psrtpriv->sreset_done);
 #endif
 }

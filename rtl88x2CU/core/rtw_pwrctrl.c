@@ -474,9 +474,7 @@ u8 rtw_cpwm_polling(_adapter *adapter, u8 rpwm, u8 cpwm_orig)
 	u8 cpwm_now = 0;
 	systime start_time;
 	struct pwrctrl_priv *pwrpriv = adapter_to_pwrctl(adapter);
-	#ifdef DBG_CHECK_FW_PS_STATE
 	struct debug_priv *pdbgpriv = &(adapter_to_dvobj(adapter)->drv_dbg);
-	#endif
 
 	pwrpriv->rpwm_retry = 0;
 
@@ -518,11 +516,10 @@ u8 rtw_cpwm_polling(_adapter *adapter, u8 rpwm, u8 cpwm_orig)
 	} else {
 		RTW_ERR("%s: polling cpwm timeout! rpwm_retry=%d, cpwm_orig=%02x, cpwm_now=%02x\n"
 				, __func__, pwrpriv->rpwm_retry, cpwm_orig, cpwm_now);
+		pdbgpriv->dbg_rpwm_timeout_fail_cnt++;
 		#ifdef DBG_CHECK_FW_PS_STATE
-		if (rtw_fw_ps_state(adapter) == _FAIL) {
+		if (rtw_fw_ps_state(adapter) == _FAIL)
 			RTW_INFO("rpwm timeout and fw ps state in 32k\n");
-			pdbgpriv->dbg_rpwm_timeout_fail_cnt++;
-		}
 		#endif /* DBG_CHECK_FW_PS_STATE */
 
 		#ifdef CONFIG_LPS_RPWM_TIMER
@@ -958,7 +955,9 @@ void rtw_exec_lps(_adapter *padapter, u8 ps_mode)
 	if (ps_mode == PS_MODE_ACTIVE) {
 #ifdef CONFIG_LPS_ACK
 		_enter_critical_mutex(&pwrpriv->lps_ack_mutex, NULL);
-		rtw_sctx_init(&pwrpriv->lps_ack_sctx, 100);
+
+		if (pwrpriv->wowlan_mode == _FALSE)
+			rtw_sctx_init(&pwrpriv->lps_ack_sctx, 100);
 #endif /* CONFIG_LPS_ACK */
 
 		rtw_hal_set_hwreg(padapter, HW_VAR_H2C_FW_PWRMODE, (u8 *)(&ps_mode));
@@ -2327,6 +2326,21 @@ void rtw_unregister_evt_alive(PADAPTER padapter)
 	static void resume_workitem_callback(struct work_struct *work);
 #endif /* CONFIG_RESUME_IN_WORKQUEUE */
 
+#ifdef CONFIG_GPIO_WAKEUP
+void rtw_set_gpio_dft_lvl(PADAPTER padapter)
+{
+	struct pwrctrl_priv *pwrctrlpriv = adapter_to_pwrctl(padapter);
+	u8 gpio_dft_lvl;
+
+	if (pwrctrlpriv->wakeup_gpio_dft_lvl_policy == 1)
+		gpio_dft_lvl = GPIO_OUTPUT_LOW;
+	else
+		gpio_dft_lvl = (pwrctrlpriv->is_high_active == 0) ? GPIO_OUTPUT_HIGH : GPIO_OUTPUT_LOW;
+
+	pwrctrlpriv->wowlan_gpio_output_state = gpio_dft_lvl;
+}
+#endif /* CONFIG_GPIO_WAKEUP */
+
 void rtw_init_pwrctrl_priv(PADAPTER padapter)
 {
 #ifdef CONFIG_LPS_1T1R
@@ -2343,7 +2357,6 @@ void rtw_init_pwrctrl_priv(PADAPTER padapter)
 #endif
 #ifdef CONFIG_GPIO_WAKEUP
 	PHAL_DATA_TYPE pHalData = GET_HAL_DATA(padapter);
-	u8 val8 = 0;
 #endif
 
 #if defined(CONFIG_CONCURRENT_MODE)
@@ -2456,6 +2469,7 @@ void rtw_init_pwrctrl_priv(PADAPTER padapter)
 	/*default low active*/
 	pwrctrlpriv->is_high_active = HIGH_ACTIVE_DEV2HST;
 	pwrctrlpriv->hst2dev_high_active = HIGH_ACTIVE_HST2DEV;
+	pwrctrlpriv->wakeup_gpio_dft_lvl_policy = CONFIG_WAKEUP_GPIO_DFT_LVL_POLICY;
 
 #if (defined(CONFIG_RTL8192F) && defined(CONFIG_USB_HCI) && defined(CONFIG_BT_COEXIST))
 	if (pHalData->EEPROMBluetoothCoexist == _TRUE) {
@@ -2475,12 +2489,14 @@ void rtw_init_pwrctrl_priv(PADAPTER padapter)
 		rtw_hal_set_output_gpio(padapter, pwrctrlpriv->wowlan_gpio_index,
 			GPIO_OUTPUT_LOW);
 	#else
+	rtw_set_gpio_dft_lvl(padapter);
+	rtw_hal_set_output_gpio(padapter, pwrctrlpriv->wowlan_gpio_index
+		, pwrctrlpriv->wowlan_gpio_output_state);
 	rtw_hal_switch_gpio_wl_ctrl(padapter, pwrctrlpriv->wowlan_gpio_index, _TRUE);
-	val8 = (pwrctrlpriv->is_high_active == 0) ? 1 : 0;
-	rtw_hal_set_output_gpio(padapter, pwrctrlpriv->wowlan_gpio_index, val8);
 	RTW_INFO("%s: set GPIO_%d to OUTPUT %s state in initial and %s_ACTIVE.\n",
-		 __func__, pwrctrlpriv->wowlan_gpio_index, val8 ? "HIGH" : "LOW",
-		 pwrctrlpriv->is_high_active ? "HIGI" : "LOW");
+		 __func__, pwrctrlpriv->wowlan_gpio_index,
+		 pwrctrlpriv->wowlan_gpio_output_state ? "HIGH" : "LOW",
+		 pwrctrlpriv->is_high_active ? "HIGH" : "LOW");
 	#endif /*CONFIG_WAKEUP_GPIO_INPUT_MODE*/
 #endif /* CONFIG_RTW_ONE_PIN_GPIO */
 #endif /* CONFIG_GPIO_WAKEUP */
@@ -2624,8 +2640,6 @@ void rtw_free_pwrctrl_priv(PADAPTER adapter)
 }
 
 #ifdef CONFIG_RESUME_IN_WORKQUEUE
-extern int rtw_resume_process(_adapter *padapter);
-
 static void resume_workitem_callback(struct work_struct *work)
 {
 	struct pwrctrl_priv *pwrpriv = container_of(work, struct pwrctrl_priv, resume_work);
@@ -2672,7 +2686,6 @@ inline void rtw_set_do_late_resume(struct pwrctrl_priv *pwrpriv, bool enable)
 #endif
 
 #ifdef CONFIG_HAS_EARLYSUSPEND
-extern int rtw_resume_process(_adapter *padapter);
 static void rtw_early_suspend(struct early_suspend *h)
 {
 	struct pwrctrl_priv *pwrpriv = container_of(h, struct pwrctrl_priv, early_suspend);
@@ -2723,9 +2736,6 @@ void rtw_unregister_early_suspend(struct pwrctrl_priv *pwrpriv)
 #endif /* CONFIG_HAS_EARLYSUSPEND */
 
 #ifdef CONFIG_ANDROID_POWER
-#if defined(CONFIG_USB_HCI) || defined(CONFIG_SDIO_HCI) || defined(CONFIG_GSPI_HCI)
-	extern int rtw_resume_process(PADAPTER padapter);
-#endif
 static void rtw_early_suspend(android_early_suspend_t *h)
 {
 	struct pwrctrl_priv *pwrpriv = container_of(h, struct pwrctrl_priv, early_suspend);

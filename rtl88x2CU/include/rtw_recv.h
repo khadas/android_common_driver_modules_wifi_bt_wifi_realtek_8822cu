@@ -30,9 +30,11 @@
 		#define NR_RECVBUFF (8)
 	#endif
 #endif /* CONFIG_SINGLE_RECV_BUF */
-#ifndef NR_PREALLOC_RECV_SKB
+#ifdef CONFIG_PREALLOC_RX_SKB_BUFFER
+	#define NR_PREALLOC_RECV_SKB (rtw_rtkm_get_nr_recv_skb()>>1)
+#else /*!CONFIG_PREALLOC_RX_SKB_BUFFER */
 	#define NR_PREALLOC_RECV_SKB 8
-#endif /* NR_PREALLOC_RECV_SKB */
+#endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
 
 #ifdef CONFIG_RTW_NAPI
 	#define RTL_NAPI_WEIGHT (32)
@@ -130,6 +132,13 @@ struct signal_stat {
 	u8	avg_val;		/* avg of valid elements */
 	u32	total_num;		/* num of valid elements */
 	u32	total_val;		/* sum of valid elements	 */
+
+#ifdef DBG_SERVING_AP_RSSI
+#define ROW_LEN	64
+	u8 signal_row_idx;
+	u8 signal_row[ROW_LEN];
+	u8 signal_avg[ROW_LEN];
+#endif
 };
 
 struct rx_raw_rssi {
@@ -224,17 +233,8 @@ struct rx_pkt_attrib	{
 /* #define REORDER_ENTRY_NUM	128 */
 #define REORDER_WAIT_TIME	(50) /* (ms) */
 
-#ifdef CONFIG_USB_HCI
-#ifdef CONFIG_PLATFORM_I386_PC
-	#define RECVBUFF_ALIGN_SZ 8
-#elif defined(CONFIG_PLATFORM_RTK390X)
+#if defined(CONFIG_PLATFORM_RTK390X) && defined(CONFIG_USB_HCI)
 	#define RECVBUFF_ALIGN_SZ 32
-#else
-#ifndef RECVBUFF_ALIGN_SZ
-	/* Avoid the Synopsys USB host receive buffer size limit */
-	#define RECVBUFF_ALIGN_SZ 4096
-#endif
-#endif
 #else
 	#define RECVBUFF_ALIGN_SZ 8
 #endif
@@ -522,6 +522,10 @@ struct recv_priv {
 	u8 signal_strength;
 	u8 signal_qual;
 	s8 rssi;	/* translate_percentage_to_dbm(ptarget_wlan->network.PhyInfo.SignalStrength); */
+
+	u8 beacon_strength;
+	s8 beacon_rssi;
+
 	struct rx_raw_rssi raw_rssi_info;
 	/* s8 rxpwdb;	 */
 	/* int RxSNRdB[2]; */
@@ -535,13 +539,12 @@ struct recv_priv {
 	/* u32 signal_stat_converging_constant; */
 	struct signal_stat signal_qual_data;
 	struct signal_stat signal_strength_data;
+	struct signal_stat signal_strength_beacon;
 #else /* CONFIG_NEW_SIGNAL_STAT_PROCESS */
 	struct smooth_rssi_data signal_qual_data;
 	struct smooth_rssi_data signal_strength_data;
 #endif /* CONFIG_NEW_SIGNAL_STAT_PROCESS */
 	u16 sink_udpport, pre_rtp_rxseq, cur_rtp_rxseq;
-	u16 pre_wifi_seq, cur_wifi_seq;
-	u64 rtp_drop_count;
 
 	BOOLEAN store_law_data_flag;
 };
@@ -638,6 +641,9 @@ struct recv_buf {
 
 	u8  irp_pending;
 	int  transfer_len;
+#if defined(CONFIG_SELF_DIAG_INFO) || defined(CONFIG_RTW_IO_RECORDS)
+	u8 bulkin_id;
+#endif
 #endif
 
 #if defined(PLATFORM_LINUX)

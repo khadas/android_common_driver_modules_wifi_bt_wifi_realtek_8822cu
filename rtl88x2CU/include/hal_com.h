@@ -318,12 +318,6 @@ void dump_chip_info(HAL_VERSION	ChipVersion);
 #define TBTT_PROHIBIT_HOLD_TIME 0x80 /* 4ms, unit is 32us*/
 #define TBTT_PROHIBIT_HOLD_TIME_STOP_BCN 0x64 /* 3.2ms unit is 32us*/
 
-/*  TBTT hold time for 10M */
-#define TBTT_PROHIBIT_HOLD_TIME_10M 0xc8
-
-/*  TBTT hold time for 5M */
-#define TBTT_PROHIBIT_HOLD_TIME_5M 0x190
-
 int hal_spec_init(_adapter *adapter);
 void dump_hal_spec(void *sel, _adapter *adapter);
 
@@ -419,6 +413,7 @@ void rtw_hal_rcr_set_chk_bssid_act_non(_adapter *adapter);
 
 void rtw_iface_enable_tsf_update(_adapter *adapter);
 void rtw_iface_disable_tsf_update(_adapter *adapter);
+void rtw_hal_wait_tsf_update_restore_done(_adapter *adapter, u32 timeout_ms);
 void rtw_hal_periodic_tsf_update_chk(_adapter *adapter);
 void rtw_hal_periodic_tsf_update_end_timer_hdl(void *ctx);
 
@@ -453,6 +448,8 @@ u8 SetHwReg(PADAPTER padapter, u8 variable, u8 *val);
 void GetHwReg(PADAPTER padapter, u8 variable, u8 *val);
 void rtw_hal_check_rxfifo_full(_adapter *adapter);
 void rtw_hal_reqtxrpt(_adapter *padapter, u8 macid);
+struct sta_info *_rtw_tx_stat_get_ongoing_sta(_adapter *adapter, bool done, const char *caller);
+#define rtw_tx_stat_get_ongoing_sta(adapter, done) _rtw_tx_stat_get_ongoing_sta(adapter, done, __func__)
 int rtw_get_sta_tx_stat(_adapter *adapter, u8 mac_id, u8 *macaddr);
 
 u8 SetHalDefVar(_adapter *adapter, HAL_DEF_VARIABLE variable, void *value);
@@ -517,9 +514,9 @@ void rtw_store_phy_info(_adapter *padapter, union recv_frame *prframe);
 #define		HWSET_MAX_SIZE			1024
 
 #ifdef CONFIG_EFUSE_CONFIG_FILE
-u32 Hal_readPGDataFromConfigFile(PADAPTER padapter);
 u32 Hal_ReadMACAddrFromFile(PADAPTER padapter, u8 *mac_addr);
 #endif /* CONFIG_EFUSE_CONFIG_FILE */
+bool hal_check_alternate_pg_src(PADAPTER padapter);
 
 int hal_efuse_macaddr_offset(_adapter *adapter);
 int Hal_GetPhyEfuseMACAddr(PADAPTER padapter, u8 *mac_addr);
@@ -540,6 +537,7 @@ void rtw_hal_set_pathb_phase(_adapter *adapter, u8 phase_idx);
 void rtw_hal_set_fw_rsvd_page(_adapter *adapter, bool finished);
 u8 rtw_hal_get_rsvd_page_num(struct _ADAPTER *adapter);
 
+u32 rtw_hal_get_rand_tsf_offset(u32 hal_max_offset, u32 bcn_int);
 #ifdef CONFIG_TSF_RESET_OFFLOAD
 int rtw_hal_reset_tsf(_adapter *adapter, u8 reset_port);
 #endif
@@ -568,8 +566,10 @@ s8 rtw_hal_ch_sw_iqk_info_search(_adapter *padapter, u8 central_chnl, u8 bw_mode
 void rtw_hal_ch_sw_iqk_info_backup(_adapter *adapter);
 void rtw_hal_ch_sw_iqk_info_restore(_adapter *padapter, u8 ch_sw_use_case);
 
-#ifdef CONFIG_GPIO_WAKEUP
+#if defined(CONFIG_GPIO_WAKEUP) || defined(CONFIG_BCN_CNT)
 void rtw_hal_switch_gpio_wl_ctrl(_adapter *padapter, u8 index, u8 enable);
+#endif
+#ifdef CONFIG_GPIO_WAKEUP
 void rtw_hal_set_output_gpio(_adapter *padapter, u8 index, u8 outputval);
 void rtw_hal_set_input_gpio(_adapter *padapter, u8 index);
 #define GPIO_OUTPUT_LOW		0
@@ -781,4 +781,8 @@ void rtw_hal_init_sifs_backup(_adapter *adapter);
 s32 rtw_hal_h2c_test(_adapter *adapter);
 #endif
 
+#ifdef CONFIG_BCN_CNT
+void rtw_hal_set_rx_bcn_cnt(_adapter *adapter, u8 enable, u8 gpio_high_active, u8 gpio_input_en, u8 input_for_low);
+void rtw_hal_set_tx_bcn_cnt(_adapter *adapter, u8 enable, u8 gpio_high_active, u8 gpio_input_en, u8 input_for_low);
+#endif
 #endif /* __HAL_COMMON_H__ */

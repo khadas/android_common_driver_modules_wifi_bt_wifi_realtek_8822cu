@@ -15,6 +15,12 @@
 #ifndef __RTW_MI_H_
 #define __RTW_MI_H_
 
+#define IFBMP_TO_IFLBMP(ifbmp) (ifbmp & (BIT(CONFIG_IFACE_NUMBER) - 1)) /* this driver has single link only */
+#define IFLBMP_TO_IFBMP(iflbmp) (iflbmp & (BIT(CONFIG_IFACE_NUMBER) - 1)) /* this driver has single link only */
+
+#define IFLINK_ID_TO_IFACE_ID(iflidx) (iflidx) /* this driver has single link only */
+#define IFLINK_ID_TO_LINK_ID(iflidx) 0 /* this driver has single link only */
+
 void rtw_mi_update_union_chan_inf(_adapter *adapter, u8 ch, u8 offset , u8 bw);
 u8 rtw_mi_stayin_union_ch_chk(_adapter *adapter, bool fail_detail);
 u8 rtw_mi_stayin_union_band_chk(_adapter *adapter);
@@ -214,6 +220,7 @@ u8 rtw_mi_buddy_check_mlmeinfo_state(_adapter *padapter, u32 state);
 u8 rtw_mi_check_fwstate(_adapter *padapter, sint state);
 u8 rtw_mi_buddy_check_fwstate(_adapter *padapter, sint state);
 u8 rtw_mi_check_fwstate_by_hwband(struct dvobj_priv *dvobj, u8 band_idx, sint state);
+#define rtw_mi_check_link_fwstate_by_hwband(dvobj, band_idx, state) rtw_mi_check_fwstate_by_hwband(dvobj, band_idx, state)
 
 enum {
 	MI_LINKED,
@@ -305,25 +312,38 @@ _adapter *rtw_get_iface_by_macddr(_adapter *padapter, const u8 *mac_addr);
 _adapter *rtw_get_iface_by_hwport(_adapter *padapter, u8 hw_port);
 
 void rtw_mi_buddy_clone_bcmc_packet(_adapter *padapter, union recv_frame *precvframe, u8 *pphy_status);
-_adapter *rtw_mi_get_ap_adapter(_adapter *padapter);
 
-u8 rtw_mi_get_ifbmp_by_hwband(struct dvobj_priv *dvobj, u8 band_idx);
-_adapter *rtw_mi_get_iface_by_hwband(struct dvobj_priv *dvobj, u8 band_idx);
-u8 rtw_mi_get_ld_sta_ifbmp(_adapter *adapter);
-u8 rtw_mi_get_ld_sta_ifbmp_by_hwband(struct dvobj_priv *dvobj, u8 band_idx);
-u8 rtw_mi_get_lgd_sta_ifbmp(_adapter *adapter);
-u8 rtw_mi_get_lgd_sta_ifbmp_by_hwband(struct dvobj_priv *dvobj, u8 band_idx);
-u8 rtw_mi_get_ap_mesh_ifbmp(_adapter *adapter);
-u8 rtw_mi_get_ap_mesh_ifbmp_by_hwband(struct dvobj_priv *dvobj, u8 band_idx);
-_adapter *rtw_mi_get_ap_mesh_iface_by_hwband(struct dvobj_priv *dvobj, u8 band_idx);
+u8 rtw_mi_get_ifbmp_mlme(struct dvobj_priv *dvobj, u32 role_sbmp, u32 mlme_sbmp);
+_adapter *rtw_mi_get_iface_mlme(struct dvobj_priv *dvobj, u32 role_sbmp, u32 mlme_sbmp);
 
-bool rtw_iface_is_operate_at_hwband(_adapter *adapter, u8 band_idx);
+#define rtw_mi_get_ifbmp_by_hwband(dvobj, band_idx) rtw_mi_get_ifbmp_mlme(dvobj, WIFI_NULL_STATE, 0)
+#define rtw_mi_get_iface_by_hwband(dvobj, band_idx) rtw_mi_get_iface_mlme(dvobj, WIFI_NULL_STATE, 0)
+
+#define rtw_mi_get_ld_sta_ifbmp_by_hwband(dvobj, band_idx) rtw_mi_get_ifbmp_mlme(dvobj, WIFI_STATION_STATE, WIFI_ASOC_STATE)
+#define rtw_mi_get_ld_sta_iflbmp_by_hwband(dvobj, band_idx) IFBMP_TO_IFLBMP(rtw_mi_get_ld_sta_ifbmp_by_hwband(dvobj, band_idx))
+#define rtw_mi_get_ld_sta_ifbmp(adapter) rtw_mi_get_ifbmp_mlme(adapter_to_dvobj(adapter), WIFI_STATION_STATE, WIFI_ASOC_STATE)
+#define rtw_mi_get_ld_sta_iflbmp(adapter_link) IFBMP_TO_IFLBMP(rtw_mi_get_ld_sta_ifbmp(adapter_link->adapter))
+
+#define rtw_mi_get_lgd_sta_ifbmp_by_hwband(dvobj, band_idx) rtw_mi_get_ifbmp_mlme(dvobj, WIFI_STATION_STATE, WIFI_UNDER_LINKING | WIFI_ASOC_STATE)
+#define rtw_mi_get_lgd_sta_iflbmp_by_hwband(dvobj, band_idx) IFBMP_TO_IFLBMP(rtw_mi_get_lgd_sta_ifbmp_by_hwband(dvobj, band_idx))
+#define rtw_mi_get_lgd_sta_ifbmp(adapter) rtw_mi_get_ifbmp_mlme(adapter_to_dvobj(adapter), WIFI_STATION_STATE, WIFI_UNDER_LINKING | WIFI_ASOC_STATE)
+#define rtw_mi_get_lgd_sta_iflbmp(adapter_link) IFBMP_TO_IFLBMP(rtw_mi_get_lgd_sta_ifbmp(adapter_link->adapter))
+
+#define rtw_mi_get_ap_mesh_ifbmp_by_hwband(dvobj, band_idx) rtw_mi_get_ifbmp_mlme(dvobj, WIFI_AP_STATE | WIFI_MESH_STATE, WIFI_ASOC_STATE)
+#define rtw_mi_get_ap_mesh_iflbmp_by_hwband(dvobj, band_idx) IFBMP_TO_IFLBMP(rtw_mi_get_ap_mesh_ifbmp_by_hwband(dvobj, band_idx))
+#define rtw_mi_get_ap_mesh_ifbmp(adapter) rtw_mi_get_ifbmp_mlme(adapter_to_dvobj(adapter), WIFI_AP_STATE | WIFI_MESH_STATE, WIFI_ASOC_STATE)
+#define rtw_mi_get_ap_mesh_iflbmp(adapter_link) IFBMP_TO_IFLBMP(rtw_mi_get_ap_mesh_ifbmp(adapter_link->adapter))
+#define rtw_mi_get_ap_mesh_iface_by_hwband(dvobj, band_idx) rtw_mi_get_iface_mlme(dvobj, WIFI_AP_STATE | WIFI_MESH_STATE, WIFI_ASOC_STATE)
+#define rtw_mi_get_ap_mesh_iflink_by_hwband(dvobj, band_idx) ({_adapter *_a = rtw_mi_get_ap_mesh_iface_by_hwband(dvobj, band_idx); struct _ADAPTER_LINK *_al = _a ? GET_PRIMARY_LINK(_a) : NULL; _al;})
+
+#define rtw_mi_get_ap_adapter(adapter) rtw_mi_get_iface_mlme(adapter_to_dvobj(adapter), WIFI_AP_STATE, WIFI_ASOC_STATE)
+#define rtw_mi_get_linking_adapter(adapter) rtw_mi_get_iface_mlme(adapter_to_dvobj(adapter), WIFI_NULL_STATE, WIFI_UNDER_LINKING)
+
+#define rtw_iface_is_operate_at_hwband(adapter, band_idx) true /* this driver has only one hwband */
+
+struct _ADAPTER_LINK *rtw_get_alink_by_iflidx(struct dvobj_priv *dvobj, u8 iflidx);
+u8 rtw_get_iflidx_by_alink(struct _ADAPTER_LINK *alink);
 
 void rtw_mi_update_ap_bmc_camid(_adapter *padapter, u8 camid_a, u8 camid_b);
-
-_adapter *rtw_mi_get_linking_adapter(_adapter *adapter);
-
-u32 ifbmp_to_iflbmp(u8 ifbmp);
-u8 iflbmp_to_ifbmp(u32 iflbmp);
 
 #endif /*__RTW_MI_H_*/

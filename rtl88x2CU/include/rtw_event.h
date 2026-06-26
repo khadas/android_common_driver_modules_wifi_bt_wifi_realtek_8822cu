@@ -36,7 +36,9 @@ bss_cnt indicates the number of bss that has been reported.
 */
 struct surveydone_event {
 	unsigned int	bss_cnt;
-	u8 activate_ch_cnt;
+	struct beacon_hint_chbmp bcn_hint_chbmp;
+	u8 reason;
+	bool complete; /* scan done w/o aborting */
 	bool acs; /* aim to trigger channel selection */
 };
 

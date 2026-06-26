@@ -841,13 +841,13 @@ u32	rtw_build_vht_cap_ie(_adapter *padapter, u8 *pbuf)
 
 	if ((max_recvbuf_sz - rx_packet_offset) >= 11454) {
 		SET_VHT_CAPABILITY_ELE_MAX_MPDU_LENGTH(pcap, 2);
-		RTW_INFO("[VHT] Declare supporting MAX MPDU len = 11454 bytes\n");
+		RTW_DBG("[VHT] Declare supporting MAX MPDU len = 11454 bytes\n");
 	} else if ((max_recvbuf_sz - rx_packet_offset) >= 7991) {
 		SET_VHT_CAPABILITY_ELE_MAX_MPDU_LENGTH(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting MAX MPDU len = 7991 bytes\n");
+		RTW_DBG("[VHT] Declare supporting MAX MPDU len = 7991 bytes\n");
 	} else if ((max_recvbuf_sz - rx_packet_offset) >= 3895) {
 		SET_VHT_CAPABILITY_ELE_MAX_MPDU_LENGTH(pcap, 0);
-		RTW_INFO("[VHT] Declare supporting MAX MPDU len = 3895 bytes\n");
+		RTW_DBG("[VHT] Declare supporting MAX MPDU len = 3895 bytes\n");
 	} else
 		RTW_ERR("[VHT] Error!! Available RX buf size < 3895 bytes\n");
 
@@ -855,10 +855,10 @@ u32	rtw_build_vht_cap_ie(_adapter *padapter, u8 *pbuf)
 	if (hal_chk_bw_cap(padapter, BW_CAP_160M) && REGSTY_IS_BW_5G_SUPPORT(pregistrypriv, CHANNEL_WIDTH_160)) {
 		if (hal_chk_bw_cap(padapter, BW_CAP_80_80M) && REGSTY_IS_BW_5G_SUPPORT(pregistrypriv, CHANNEL_WIDTH_80_80)) {
 			SET_VHT_CAPABILITY_ELE_CHL_WIDTH(pcap, 2);
-			RTW_INFO("[VHT] Declare supporting 160MHz and 80+80MHz\n");
+			RTW_DBG("[VHT] Declare supporting 160MHz and 80+80MHz\n");
 		} else {
 			SET_VHT_CAPABILITY_ELE_CHL_WIDTH(pcap, 1);
-			RTW_INFO("[VHT] Declare supporting 160MHz\n");
+			RTW_DBG("[VHT] Declare supporting 160MHz\n");
 		}
 	} else
 		SET_VHT_CAPABILITY_ELE_CHL_WIDTH(pcap, 0);
@@ -866,51 +866,51 @@ u32	rtw_build_vht_cap_ie(_adapter *padapter, u8 *pbuf)
 	/* B4 Rx LDPC */
 	if (TEST_FLAG(pvhtpriv->ldpc_cap, LDPC_VHT_ENABLE_RX)) {
 		SET_VHT_CAPABILITY_ELE_RX_LDPC(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting RX LDPC\n");
+		RTW_DBG("[VHT] Declare supporting RX LDPC\n");
 	}
 
 	/* B5 ShortGI for 80MHz */
 	SET_VHT_CAPABILITY_ELE_SHORT_GI80M(pcap, pvhtpriv->sgi_80m ? 1 : 0);
 	if (pvhtpriv->sgi_80m)
-		RTW_INFO("[VHT] Declare supporting SGI 80MHz\n");
+		RTW_DBG("[VHT] Declare supporting SGI 80MHz\n");
 
 	/* B6 Short GI for 160 and 80+80 MHz */
 	SET_VHT_CAPABILITY_ELE_SHORT_GI160M(pcap, pvhtpriv->sgi_160m ? 1 : 0);
 	if (pvhtpriv->sgi_160m) {
-		RTW_INFO("[VHT] Declare supporting SGI 160MHz and 80+80MHz\n");
+		RTW_DBG("[VHT] Declare supporting SGI 160MHz and 80+80MHz\n");
 	}
 
 	/* B7 Tx STBC */
 	if (TEST_FLAG(pvhtpriv->stbc_cap, STBC_VHT_ENABLE_TX)) {
 		SET_VHT_CAPABILITY_ELE_TX_STBC(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting TX STBC\n");
+		RTW_DBG("[VHT] Declare supporting TX STBC\n");
 	}
 
 	/* B8 B9 B10 Rx STBC */
 	if (TEST_FLAG(pvhtpriv->stbc_cap, STBC_VHT_ENABLE_RX)) {
 		SET_VHT_CAPABILITY_ELE_RX_STBC(pcap, pvhtpriv->rx_stbc_nss);
-		RTW_INFO("[VHT] Declare supporting %uSS RX STBC\n", pvhtpriv->rx_stbc_nss);
+		RTW_DBG("[VHT] Declare supporting %uSS RX STBC\n", pvhtpriv->rx_stbc_nss);
 	}
 
 	#ifdef CONFIG_BEAMFORMING
 	/* B11 SU Beamformer Capable */
 	if (TEST_FLAG(pvhtpriv->beamform_cap, BEAMFORMING_VHT_BEAMFORMER_ENABLE)) {
 		SET_VHT_CAPABILITY_ELE_SU_BFER(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting SU Beamformer\n");
+		RTW_DBG("[VHT] Declare supporting SU Beamformer\n");
 		/* B16 17 18 Number of Sounding Dimensions */
 		rtw_hal_get_def_var(padapter, HAL_DEF_BEAMFORMER_CAP, (u8 *)&rf_num);
 		SET_VHT_CAPABILITY_ELE_SOUNDING_DIMENSIONS(pcap, rf_num);
 		/* B19 MU Beamformer Capable */
 		if (TEST_FLAG(pvhtpriv->beamform_cap, BEAMFORMING_VHT_MU_MIMO_AP_ENABLE)) {
 			SET_VHT_CAPABILITY_ELE_MU_BFER(pcap, 1);
-			RTW_INFO("[VHT] Declare supporting MU Beamformer\n");
+			RTW_DBG("[VHT] Declare supporting MU Beamformer\n");
 		}
 	}
 
 	/* B12 SU Beamformee Capable */
 	if (TEST_FLAG(pvhtpriv->beamform_cap, BEAMFORMING_VHT_BEAMFORMEE_ENABLE)) {
 		SET_VHT_CAPABILITY_ELE_SU_BFEE(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting SU Beamformee\n");
+		RTW_DBG("[VHT] Declare supporting SU Beamformee\n");
 
 		rtw_hal_get_def_var(padapter, HAL_DEF_BEAMFORMEE_CAP, (u8 *)&rf_num);
 
@@ -926,7 +926,7 @@ u32	rtw_build_vht_cap_ie(_adapter *padapter, u8 *pbuf)
 		/* B20 MU Beamformee Capable */
 		if (TEST_FLAG(pvhtpriv->beamform_cap, BEAMFORMING_VHT_MU_MIMO_STA_ENABLE)) {
 			SET_VHT_CAPABILITY_ELE_MU_BFEE(pcap, 1);
-			RTW_INFO("[VHT] Declare supporting MU Beamformee\n");
+			RTW_DBG("[VHT] Declare supporting MU Beamformee\n");
 		}
 	}
 	#endif/*CONFIG_BEAMFORMING*/
@@ -934,35 +934,35 @@ u32	rtw_build_vht_cap_ie(_adapter *padapter, u8 *pbuf)
 	/* B21 VHT TXOP PS */
 	if (pvhtpriv->txop_ps) {
 		SET_VHT_CAPABILITY_ELE_TXOP_PS(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting VHT TXOP power save\n");
+		RTW_DBG("[VHT] Declare supporting VHT TXOP power save\n");
 	}
 
 	/* B22 +HTC-VHT Capable */
 	if (pvhtpriv->htc_vht) {
 		SET_VHT_CAPABILITY_ELE_HTC_VHT(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting VHT variant HT Control\n");
+		RTW_DBG("[VHT] Declare supporting VHT variant HT Control\n");
 	}
 
 	/* B23 24 25 Maximum A-MPDU Length Exponent */
 	SET_VHT_CAPABILITY_ELE_MAX_RXAMPDU_FACTOR(pcap, pvhtpriv->ampdu_len);
-	RTW_INFO("[VHT] Declare supporting RX A-MPDU Length Exponent = %u\n", pvhtpriv->ampdu_len);
+	RTW_DBG("[VHT] Declare supporting RX A-MPDU Length Exponent = %u\n", pvhtpriv->ampdu_len);
 
 	/* B26 27 VHT Link Adaptation Capable */
 	if (pvhtpriv->link_adap_cap) {
 		SET_VHT_CAPABILITY_ELE_LINK_ADAPTION(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting link adaptation using VHT variant HT Control\n");
+		RTW_DBG("[VHT] Declare supporting link adaptation using VHT variant HT Control\n");
 	}
 
 	/* B28 Rx Antenna Pattern Consistency */
 	if (pvhtpriv->rx_ant_pattern) {
 		SET_VHT_CAPABILITY_ELE_RX_ANT_PATTERN(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting RX Antenna Pattern Consistency\n");
+		RTW_DBG("[VHT] Declare supporting RX Antenna Pattern Consistency\n");
 	}
 
 	/* B29 Tx Antenna Pattern Consistency */
 	if (pvhtpriv->tx_ant_pattern) {
 		SET_VHT_CAPABILITY_ELE_TX_ANT_PATTERN(pcap, 1);
-		RTW_INFO("[VHT] Declare supporting TX Antenna Pattern Consistency\n");
+		RTW_DBG("[VHT] Declare supporting TX Antenna Pattern Consistency\n");
 	}
 
 	/* B30 B31 Extended NSS BW Support */
@@ -1164,7 +1164,6 @@ void rtw_vht_ies_detach(_adapter *padapter, WLAN_BSSID_EX *pnetwork)
 
 	rtw_remove_bcn_ie(padapter, pnetwork, EID_VHTCapability);
 	rtw_remove_bcn_ie(padapter, pnetwork, EID_VHTOperation);
-	rtw_remove_bcn_ie(padapter, pnetwork, EID_VHTTransmitPower);
 
 	pmlmepriv->vhtpriv.vht_option = _FALSE;
 }
@@ -1246,9 +1245,6 @@ void rtw_check_vht_ies(_adapter *padapter, WLAN_BSSID_EX *pnetwork)
 
 	if (vht_op_ie != NULL)
 		_rtw_memcpy(pvhtpriv->vht_op_ie_backup, vht_op_ie + 2, VHT_OP_IE_LEN);
-
-	/* TODO : We don't handle this IE like before, so remove it */
-	rtw_remove_bcn_ie(padapter, pnetwork, EID_VHTTransmitPower);
 }
 
 void rtw_reattach_vht_ies(_adapter *padapter, WLAN_BSSID_EX *pnetwork)

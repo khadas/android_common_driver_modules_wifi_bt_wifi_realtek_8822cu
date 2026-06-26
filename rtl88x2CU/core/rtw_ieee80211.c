@@ -341,6 +341,23 @@ inline u8 *rtw_set_ie_secondary_ch_offset(u8 *buf, u32 *buf_len, u8 secondary_ch
 	return rtw_set_ie(buf, WLAN_EID_SECONDARY_CHANNEL_OFFSET,  1, &secondary_ch_offset, buf_len);
 }
 
+inline u8 *rtw_set_ie_wide_bw_ch_switch(u8 *buf, u32 *buf_len,
+	u8 ch_width, u8 seg_0, u8 seg_1)
+{
+	u8 csw_data[3] = {0};
+
+	/*
+	* [0] : New Channel Width
+	* [1] : New Channel Center Frequency Segment 0
+	* [2] : New Channel Center Frequency Segment 1
+	*/
+	csw_data[0] = ch_width;
+	csw_data[1] = seg_0;
+	csw_data[2] = seg_1;
+
+	return rtw_set_ie(buf, WLAN_EID_VHT_WIDE_BW_CHSWITCH, 3, csw_data, buf_len);
+}
+
 inline u8 *rtw_set_ie_mesh_ch_switch_parm(u8 *buf, u32 *buf_len, u8 ttl,
 		u8 flags, u16 reason, u16 precedence)
 {
@@ -380,6 +397,31 @@ u8 *rtw_get_ie(const u8 *pbuf, sint index, sint *len, sint limit)
 		if (i >= limit)
 			break;
 	}
+	return NULL;
+}
+
+u8 *rtw_get_ext_ie(const u8 *pbuf, sint ext_id, sint *len, sint limit)
+{
+	sint tmp, i;
+	const u8 *p;
+
+	if (limit < 3)
+		return NULL;
+
+	p = pbuf;
+	i = 0;
+	*len = 0;
+	do {
+		if (*p == WLAN_EID_EXTENSION && *(p + 2) == ext_id) {
+			*len = *(p + 1);
+			return (u8 *)p;
+		} else {
+			tmp = *(p + 1);
+			p += (tmp + 2);
+			i += (tmp + 2);
+		}
+	} while (i + 3 <= limit);
+
 	return NULL;
 }
 
@@ -481,6 +523,83 @@ u8 rtw_ies_update_ie(u8 *ies, uint *ies_len, uint ies_offset, u8 eid, const u8 *
 			*ies_len = *ies_len + offset;
 		}
 	}
+exit:
+	return ret;
+}
+
+/**
+ * rtw_ies_add_ie - append IE to existing IEs
+ *
+ * @ies: address of IEs to search
+ * @ies_len: address of length of ies, will update to new length
+ * @offset: the offset to start scarch
+ * @eid: element ID to add
+ * @content: content will be appended before the first element ID that is
+ * greater than the @eid or overwrite the existing same element ID.
+ * @content_len: length of content
+ * Returns: _SUCCESS: ies is appended, _FAIL: not appended
+ *
+ * Notes: this api does not consider the element ID like
+ * WLAN_EID_VENDOR_SPECIFIC(221), which contains different OUIs with the same
+ * element ID or like WLAN_EID_EXTENSION(255), which contains different
+ * extention tag number with the same IE.
+ */
+u8 rtw_ies_add_ie(u8 *ies, uint *ies_len, uint ies_offset, u8 eid,
+		     const u8 *content, u8 content_len)
+{
+	u8 ret = _FAIL;
+	PNDIS_802_11_VARIABLE_IEs pIE = {0};
+	u8 *pstart = NULL, *pcurrent = NULL, *premainder_id = NULL;
+	u8 *pbackup_remainder_ie = NULL, *dst_ie = NULL;
+	uint search_len = 0, remainder_ielen = 0;
+	u32 offset = 0;
+
+	if (ies == NULL || *ies_len == 0 || *ies_len <= ies_offset)
+		goto exit;
+
+	pstart = ies + ies_offset;
+	search_len = *ies_len - ies_offset;
+
+	for (pcurrent = pstart; pcurrent - pstart <= search_len;
+	     pcurrent += (pIE->Length + 2)) {
+		pIE = (PNDIS_802_11_VARIABLE_IEs)pcurrent;
+		dst_ie = pcurrent;
+
+		if (pcurrent - pstart == search_len)
+			break;
+
+		if (pIE->ElementID > eid)
+			break;
+		else if (pIE->ElementID == eid) {
+			pcurrent += (pIE->Length + 2);
+			break;
+		}
+	}
+
+	if (dst_ie == NULL)
+		goto exit;
+
+	remainder_ielen = *ies_len - (pcurrent - ies);
+	if (remainder_ielen > 0) {
+		pbackup_remainder_ie = rtw_malloc(remainder_ielen);
+		_rtw_memcpy(pbackup_remainder_ie, pcurrent, remainder_ielen);
+	}
+
+	*dst_ie++ = eid;
+	*dst_ie++ = content_len;
+
+	_rtw_memcpy(dst_ie, content, content_len);
+	dst_ie += content_len;
+
+	/* Append remainder IE */
+	if (pbackup_remainder_ie) {
+		_rtw_memcpy(dst_ie, pbackup_remainder_ie, remainder_ielen);
+		rtw_mfree(pbackup_remainder_ie, remainder_ielen);
+	}
+
+	offset = (uint)(dst_ie - ies);
+	*ies_len = offset + remainder_ielen;
+	ret = _SUCCESS;
 exit:
 	return ret;
 }
@@ -1635,12 +1754,177 @@ static int rtw_ieee802_11_parse_vendor_specific(u8 *pos, uint elen,
 
 }
 
+static int rtw_ieee802_11_elems_get_pos(struct rtw_ieee802_11_elems *elems, u8 id, u8 ***pos, u8 **len)
+{
+	switch (id) {
+	case WLAN_EID_SSID:
+		*pos = &elems->ssid;
+		*len = &elems->ssid_len;
+		return 0;
+	case WLAN_EID_SUPP_RATES:
+		*pos = &elems->supp_rates;
+		*len = &elems->supp_rates_len;
+		return 0;
+	case WLAN_EID_FH_PARAMS:
+		*pos = &elems->fh_params;
+		*len = &elems->fh_params_len;
+		return 0;
+	case WLAN_EID_DS_PARAMS:
+		*pos = &elems->ds_params;
+		*len = &elems->ds_params_len;
+		return 0;
+	case WLAN_EID_CF_PARAMS:
+		*pos = &elems->cf_params;
+		*len = &elems->cf_params_len;
+		return 0;
+	case WLAN_EID_TIM:
+		*pos = &elems->tim;
+		*len = &elems->tim_len;
+		return 0;
+	case WLAN_EID_IBSS_PARAMS:
+		*pos = &elems->ibss_params;
+		*len = &elems->ibss_params_len;
+		return 0;
+	case WLAN_EID_CHALLENGE:
+		*pos = &elems->challenge;
+		*len = &elems->challenge_len;
+		return 0;
+	case WLAN_EID_ERP_INFO:
+		*pos = &elems->erp_info;
+		*len = &elems->erp_info_len;
+		return 0;
+	case WLAN_EID_EXT_SUPP_RATES:
+		*pos = &elems->ext_supp_rates;
+		*len = &elems->ext_supp_rates_len;
+		return 0;
+	case WLAN_EID_RSN:
+		*pos = &elems->rsn_ie;
+		*len = &elems->rsn_ie_len;
+		return 0;
+	case WLAN_EID_PWR_CAPABILITY:
+		*pos = &elems->power_cap;
+		*len = &elems->power_cap_len;
+		return 0;
+	case WLAN_EID_SUPPORTED_CHANNELS:
+		*pos = &elems->supp_channels;
+		*len = &elems->supp_channels_len;
+		return 0;
+	case WLAN_EID_MOBILITY_DOMAIN:
+		*pos = &elems->mdie;
+		*len = &elems->mdie_len;
+		return 0;
+	case WLAN_EID_FAST_BSS_TRANSITION:
+		*pos = &elems->ftie;
+		*len = &elems->ftie_len;
+		return 0;
+	case WLAN_EID_TIMEOUT_INTERVAL:
+		*pos = &elems->timeout_int;
+		*len = &elems->timeout_int_len;
+		return 0;
+	case WLAN_EID_HT_CAP:
+		*pos = &elems->ht_capabilities;
+		*len = &elems->ht_capabilities_len;
+		return 0;
+	case WLAN_EID_HT_OPERATION:
+		*pos = &elems->ht_operation;
+		*len = &elems->ht_operation_len;
+		return 0;
+	case WLAN_EID_VHT_CAPABILITY:
+		*pos = &elems->vht_capabilities;
+		*len = &elems->vht_capabilities_len;
+		return 0;
+	case WLAN_EID_VHT_OPERATION:
+		*pos = &elems->vht_operation;
+		*len = &elems->vht_operation_len;
+		return 0;
+	case WLAN_EID_VHT_OP_MODE_NOTIFY:
+		*pos = &elems->vht_op_mode_notify;
+		*len = &elems->vht_op_mode_notify_len;
+		return 0;
+	case _EID_RRM_EN_CAP_IE_:
+		*pos = &elems->rm_en_cap;
+		*len = &elems->rm_en_cap_len;
+		return 0;
+	case WLAN_EID_AP_CHANNEL_RPT:
+		*pos = &elems->ap_channel_rpt;
+		*len = &elems->ap_channel_rpt_len;
+		return 0;
+	case WLAN_EID_COUNTRY:
+		*pos = &elems->country_info;
+		*len = &elems->country_info_len;
+		return 0;
+#ifdef CONFIG_RTW_MESH
+	case WLAN_EID_PREQ:
+		*pos = &elems->preq;
+		*len = &elems->preq_len;
+		return 0;
+	case WLAN_EID_PREP:
+		*pos = &elems->prep;
+		*len = &elems->prep_len;
+		return 0;
+	case WLAN_EID_PERR:
+		*pos = &elems->perr;
+		*len = &elems->perr_len;
+		return 0;
+	case WLAN_EID_RANN:
+		*pos = &elems->rann;
+		*len = &elems->rann_len;
+		return 0;
+#endif
+#ifdef CONFIG_STA_MULTIPLE_BSSID
+	case WLAN_EID_MULTIPLE_BSSID:
+		*pos = &elems->mbssid;
+		*len = &elems->mbssid_len;
+		return 0;
+	case WLAN_EID_NON_TX_BSSID_CAP:
+		*pos = &elems->non_tx_bssid_cap;
+		*len = &elems->non_tx_bssid_cap_len;
+		return 0;
+#endif
+	default:
+		return -1;
+	}
+}
+
+static int rtw_ieee802_11_elems_get_ext_pos(struct rtw_ieee802_11_elems *elems, u8 id, u8 ***pos, u8 **len)
+{
+	switch (id) {
+#ifdef CONFIG_STA_MULTIPLE_BSSID
+	case WLAN_EID_EXT_NON_INHERITANCE:
+		*pos = &elems->non_inheritance;
+		*len = &elems->non_inheritance_len;
+		return 0;
+#endif
+	default:
+		return -1;
+	}
+}
+
+static int rtw_ieee802_11_parse_ext_elems(u8 *start, uint elen, struct rtw_ieee802_11_elems *elems)
+{
+	u8 *pos = start;
+	u8 id = *pos;
+	u8 **elem_cont;
+	u8 *elem_len;
+	int ret;
+
+	ret = rtw_ieee802_11_elems_get_ext_pos(elems, id, &elem_cont, &elem_len);
+	if (ret == 0) {
+		*elem_cont = pos;
+		*elem_len = elen;
+	}
+
+	return ret;
+}
+
 static ParseRes _rtw_ieee802_11_parse_elems(u8 *start, uint len,
 				    struct rtw_ieee802_11_elems *elems,
 				    int show_errors, bool reset)
 {
 	uint left = len;
 	u8 *pos = start;
+	u8 **elem_cont;
+	u8 *elem_len;
 	int unknown = 0;
 
 	if (reset)
@@ -1664,45 +1948,8 @@ static ParseRes _rtw_ieee802_11_parse_elems(u8 *start, uint len,
 		}
 
 		switch (id) {
-		case WLAN_EID_SSID:
-			elems->ssid = pos;
-			elems->ssid_len = elen;
-			break;
-		case WLAN_EID_SUPP_RATES:
-			elems->supp_rates = pos;
-			elems->supp_rates_len = elen;
-			break;
-		case WLAN_EID_FH_PARAMS:
-			elems->fh_params = pos;
-			elems->fh_params_len = elen;
-			break;
-		case WLAN_EID_DS_PARAMS:
-			elems->ds_params = pos;
-			elems->ds_params_len = elen;
-			break;
-		case WLAN_EID_CF_PARAMS:
-			elems->cf_params = pos;
-			elems->cf_params_len = elen;
-			break;
-		case WLAN_EID_TIM:
-			elems->tim = pos;
-			elems->tim_len = elen;
-			break;
-		case WLAN_EID_IBSS_PARAMS:
-			elems->ibss_params = pos;
-			elems->ibss_params_len = elen;
-			break;
-		case WLAN_EID_CHALLENGE:
-			elems->challenge = pos;
-			elems->challenge_len = elen;
-			break;
-		case WLAN_EID_ERP_INFO:
-			elems->erp_info = pos;
-			elems->erp_info_len = elen;
-			break;
-		case WLAN_EID_EXT_SUPP_RATES:
-			elems->ext_supp_rates = pos;
-			elems->ext_supp_rates_len = elen;
+		case WLAN_EID_EXTENSION:
+			rtw_ieee802_11_parse_ext_elems(pos, elen, elems);
 			break;
 		case WLAN_EID_VENDOR_SPECIFIC:
 			if (rtw_ieee802_11_parse_vendor_specific(pos, elen,
@@ -1710,89 +1957,18 @@ static ParseRes _rtw_ieee802_11_parse_elems(u8 *start, uint len,
 					show_errors))
 				unknown++;
 			break;
-		case WLAN_EID_RSN:
-			elems->rsn_ie = pos;
-			elems->rsn_ie_len = elen;
-			break;
-		case WLAN_EID_PWR_CAPABILITY:
-			elems->power_cap = pos;
-			elems->power_cap_len = elen;
-			break;
-		case WLAN_EID_SUPPORTED_CHANNELS:
-			elems->supp_channels = pos;
-			elems->supp_channels_len = elen;
-			break;
-		case WLAN_EID_MOBILITY_DOMAIN:
-			elems->mdie = pos;
-			elems->mdie_len = elen;
-			break;
-		case WLAN_EID_FAST_BSS_TRANSITION:
-			elems->ftie = pos;
-			elems->ftie_len = elen;
-			break;
-		case WLAN_EID_TIMEOUT_INTERVAL:
-			elems->timeout_int = pos;
-			elems->timeout_int_len = elen;
-			break;
-		case WLAN_EID_HT_CAP:
-			elems->ht_capabilities = pos;
-			elems->ht_capabilities_len = elen;
-			break;
-		case WLAN_EID_HT_OPERATION:
-			elems->ht_operation = pos;
-			elems->ht_operation_len = elen;
-			break;
-		case WLAN_EID_VHT_CAPABILITY:
-			elems->vht_capabilities = pos;
-			elems->vht_capabilities_len = elen;
-			break;
-		case WLAN_EID_VHT_OPERATION:
-			elems->vht_operation = pos;
-			elems->vht_operation_len = elen;
-			break;
-		case WLAN_EID_VHT_OP_MODE_NOTIFY:
-			elems->vht_op_mode_notify = pos;
-			elems->vht_op_mode_notify_len = elen;
-			break;
-		case _EID_RRM_EN_CAP_IE_:
-			elems->rm_en_cap = pos;
-			elems->rm_en_cap_len = elen;
-			break;
-#ifdef CONFIG_RTW_MESH
-		case WLAN_EID_PREQ:
-			elems->preq = pos;
-			elems->preq_len = elen;
-			break;
-		case WLAN_EID_PREP:
-			elems->prep = pos;
-			elems->prep_len = elen;
-			break;
-		case WLAN_EID_PERR:
-			elems->perr = pos;
-			elems->perr_len = elen;
-			break;
-		case WLAN_EID_RANN:
-			elems->rann = pos;
-			elems->rann_len = elen;
-			break;
-#endif
-#ifdef CONFIG_STA_MULTIPLE_BSSID
-		case WLAN_EID_MULTIPLE_BSSID:
-			elems->mbssid = pos;
-			elems->mbssid_len = elen;
-			break;
-		case WLAN_EID_NON_TX_BSSID_CAP:
-			elems->non_tx_bssid_cap = pos;
-			elems->non_tx_bssid_cap_len = elen;
-			break;
-#endif
 		default:
-			unknown++;
-			if (!show_errors)
-				break;
-			RTW_DBG("IEEE 802.11 element parse "
-				"ignored unknown element (id=%d elen=%d)\n",
-				id, elen);
+			if (rtw_ieee802_11_elems_get_pos(elems, id, &elem_cont, &elem_len) == 0) {
+				*elem_cont = pos;
+				*elem_len = elen;
+			} else {
+				unknown++;
+				if (!show_errors)
+					break;
+				RTW_DBG("IEEE 802.11 element parse "
+					"ignored unknown element (id=%d elen=%d)\n",
+					id, elen);
+			}
 			break;
 		}
 
@@ -1823,7 +1999,7 @@ ParseRes rtw_ieee802_11_parse_elems(u8 *start, uint len,
 }
 
 #ifdef CONFIG_STA_MULTIPLE_BSSID
-static bool rtw_mbssid_ntbssid_profile_match_id(u8 *profile, uint len, u8 mbssid_idx)
+static u8 rtw_mbssid_ntbssid_profile_get_id(u8 *profile, uint len)
 {
 	uint left = len;
 	u8 *pos = profile;
@@ -1840,9 +2016,7 @@ static bool rtw_mbssid_ntbssid_profile_match_id(u8 *profile, uint len, u8 mbssid
 
 		switch (id) {
 		case WLAN_EID_MULTI_BSSID_IDX:
-			if (GET_MULTIPLE_BSSID_IDX_INDEX(pos - 2) == mbssid_idx)
-				return true;
-			break;
+			return GET_MULTIPLE_BSSID_IDX_INDEX(pos - 2);
 		default:
 			break;
 		}
@@ -1851,26 +2025,18 @@ static bool rtw_mbssid_ntbssid_profile_match_id(u8 *profile, uint len, u8 mbssid
 		pos += elen;
 	}
 
-	return false;
+	return 0;
 }
 
-/**
- * rtw_ieee802_11_override_elems_by_mbssid - override information elements in management frames
- * @mbssid_ie: Pointer to the start of mbssid IE
- * @mbssid_ie_len: Length of IE buffer in octets
- * @mbssid_idx: the specific mbssid index to get for override
- * @elems: Data structure for parsed elements
- * @show_errors: Whether to show parsing errors in debug log
- * Returns: Parsing result
- */
-ParseRes rtw_ieee802_11_override_elems_by_mbssid(
-	u8 *mbssid_ie, uint mbssid_ie_len, u8 mbssid_idx, struct rtw_ieee802_11_elems *elems
-	, int show_errors)
+static ParseRes rtw_ieee802_11_override_elems_by_mbssid_single(
+	u8 *mbssid_ie, uint mbssid_ie_len, u8 tgt_mbssid_idx, bool *last_id_match
+	, struct rtw_ieee802_11_elems *elems, int show_errors)
 {
 	uint left = mbssid_ie_len;
 	u8 *pos = mbssid_ie;
 	u8 max_bssid_indicator;
-	int unknown = 0;
+	u8 mbssid_idx;
+	ParseRes ret = ParseOK;
 
 	if (left < 3) {
 		RTW_WARN("%s mbssid_ie_len < 3\n", __func__);
@@ -1878,8 +2044,8 @@ ParseRes rtw_ieee802_11_override_elems_by_mbssid(
 	}
 
 	max_bssid_indicator = GET_MBSSID_MAX_BSSID_INDOCATOR(pos);
-	if (mbssid_idx >= (1 << max_bssid_indicator)) {
-		RTW_WARN("%s mbssid_idx >= max_bssid_indicator(%u)\n"
+	if (tgt_mbssid_idx >= (1 << max_bssid_indicator)) {
+		RTW_WARN("%s tgt_mbssid_idx >= max_bssid_indicator(%u)\n"
 			, __func__, 1 << max_bssid_indicator);
 		return ParseFailed;
 	}
@@ -1904,8 +2070,14 @@ ParseRes rtw_ieee802_11_override_elems_by_mbssid(
 
 		switch (id) {
 		case MBSSID_NONTRANSMITTED_BSSID_PROFILE_ID:
-			if (rtw_mbssid_ntbssid_profile_match_id(pos, elen, mbssid_idx))
-				_rtw_ieee802_11_parse_elems(pos, elen, elems, show_errors, false);
+			mbssid_idx = rtw_mbssid_ntbssid_profile_get_id(pos, elen);
+			if ((mbssid_idx && mbssid_idx == tgt_mbssid_idx) /* has idx and match */
+				|| (!mbssid_idx && *last_id_match) /* no idx, follow last matching status */
+			) {
+				ret = _rtw_ieee802_11_parse_elems(pos, elen, elems, show_errors, false);
+			}
+			if (mbssid_idx)
+				*last_id_match = mbssid_idx == tgt_mbssid_idx;
 			break;
 		default:
 			break;
@@ -1917,8 +2089,132 @@ ParseRes rtw_ieee802_11_override_elems_by_mbssid(
 	if (left)
 		return ParseFailed;
 
-	return unknown ? ParseUnknown : ParseOK;
+	return ret;
+}
 
+static void rtw_ieee802_11_clear_elems(u8 *ids, u8 id_num, struct rtw_ieee802_11_elems *elems)
+{
+	u8 **elem_cont;
+	u8 *elem_len;
+	u8 i;
+
+	for (i = 0; i < id_num; i++) {
+		if (rtw_ieee802_11_elems_get_pos(elems, ids[i], &elem_cont, &elem_len) == 0) {
+			*elem_cont = NULL;
+			*elem_len = 0;
+		}
+	}
+}
+
+static void rtw_ieee802_11_clear_ext_elems(u8 *ids, u8 id_num, struct rtw_ieee802_11_elems *elems)
+{
+	u8 **elem_cont;
+	u8 *elem_len;
+	u8 i;
+
+	for (i = 0; i < id_num; i++) {
+		if (rtw_ieee802_11_elems_get_ext_pos(elems, ids[i], &elem_cont, &elem_len) == 0) {
+			*elem_cont = NULL;
+			*elem_len = 0;
+		}
+	}
+}
+
+static void rtw_ieee802_11_update_elems_by_non_inheritance(struct rtw_ieee802_11_elems *elems, int show_errors)
+{
+#define MIN_NON_INHERITANCE_CONT_LEN 3 /* ext_id, 0, 0 */
+
+	if (elems->non_inheritance
+		&& elems->non_inheritance_len > MIN_NON_INHERITANCE_CONT_LEN
+	) {
+		u8 *pos = elems->non_inheritance + 1, *ids, *ext_ids;
+		u8 id_num, ext_id_num;
+
+		/* list of element ids */
+		id_num = *(pos++);
+		if (id_num) {
+			if (pos + id_num + 1 > elems->non_inheritance + elems->non_inheritance_len) { /* 1 for room of ext_id_num */
+				if (show_errors)
+					RTW_INFO("%s parse failed (elen=%d id_num=%d)\n"
+						, __func__, elems->non_inheritance_len, id_num);
+				return;
+			}
+			ids = pos;
+			pos += id_num;
+		}
+
+		/* list of element id extensions */
+		ext_id_num = *(pos++);
+		if (ext_id_num) {
+			if (pos + ext_id_num > elems->non_inheritance + elems->non_inheritance_len) {
+				if (show_errors)
+					RTW_INFO("%s parse failed (elen=%d id_num=%d ext_id_num=%d)\n"
+						, __func__, elems->non_inheritance_len, id_num, ext_id_num);
+				return;
+			}
+			ext_ids = pos;
+		}
+
+		if (id_num)
+			rtw_ieee802_11_clear_elems(ids, id_num, elems);
+		if (ext_id_num)
+			rtw_ieee802_11_clear_ext_elems(ext_ids, ext_id_num, elems);
+	}
+}
+
+/**
+ * rtw_ieee802_11_override_elems_by_mbssid - override information elements in management frames
+ * @start: Pointer to the start of IEs
+ * @len: Length of IE buffer in octets
+ * @tgt_mbssid_idx: the specific mbssid index to get for override
+ * @elems: Data structure for parsed elements
+ * @show_errors: Whether to show parsing errors in debug log
+ * Returns: Parsing result
+ */
+ParseRes rtw_ieee802_11_override_elems_by_mbssid(u8 *start, uint len
+	, u8 tgt_mbssid_idx, struct rtw_ieee802_11_elems *elems, int show_errors)
+{
+	uint left = len;
+	u8 *pos = start;
+	bool last_id_match = false;
+	ParseRes ret = ParseOK;
+
+	/* loop for multiple mbssid_ie */
+	while (left >= 2) {
+		u8 id, elen;
+
+		id = *pos++;
+		elen = *pos++;
+		left -= 2;
+
+		if (elen > left) {
+			if (show_errors) {
+				RTW_INFO("%s parse failed (id=%d elen=%d left=%lu)\n"
+					, __func__, id, elen, (unsigned long) left);
+			}
+			return ParseFailed;
+		}
+
+		switch (id) {
+		case WLAN_EID_MULTIPLE_BSSID:
+			ret = rtw_ieee802_11_override_elems_by_mbssid_single(pos - 2, elen + 2
+				, tgt_mbssid_idx, &last_id_match, elems, show_errors);
+			break;
+		default:
+			break;
+		}
+
+		left -= elen;
+		pos += elen;
+	}
+
+	if (left)
+		return ParseFailed;
+
+	if (tgt_mbssid_idx)
+		rtw_ieee802_11_update_elems_by_non_inheritance(elems, show_errors);
+
+	return ret;
 }
 #endif /* CONFIG_STA_MULTIPLE_BSSID */
 
@@ -2143,7 +2439,7 @@ void dump_ht_op_ie_content(void *sel, const u8 *buf, u32 buf_len)
 	RTW_PRINT_SEL(sel, "ch:%u%s %s\n"
 		, GET_HT_OP_ELE_PRI_CHL(buf)
 		, GET_HT_OP_ELE_STA_CHL_WIDTH(buf) ? "" : " 20MHz only"
-		, ht_sc_offset_str(GET_HT_OP_ELE_2ND_CHL_OFFSET(buf))
+		, _ht_sc_offset_str[GET_HT_OP_ELE_2ND_CHL_OFFSET(buf)]
 	);
 }
 
@@ -2220,8 +2516,35 @@ void dump_ies(void *sel, const u8 *buf, u32 buf_len)
 #endif	/*	CONFIG_RTW_DEBUG	*/
 }
 
+#if defined(CONFIG_80211AX_HE) && defined(CONFIG_IEEE80211_BAND_6GHZ)
+u8 *rtw_ies_get_he_6g_op_info_ie(u8 *ies, int ies_len)
+{
+	u32 ie_len;
+	u8 he_op_eid_ext = WLAN_EID_EXTENSION_HE_OPERATION;
+	u8 *he_op_ie, *_6g_op_info_ie = NULL;
+
+	he_op_ie = rtw_get_ie_ex(ies, ies_len,
+		WLAN_EID_EXTENSION, &he_op_eid_ext, 1, NULL, &ie_len);
+
+	if (he_op_ie) {
+		if (GET_HE_OP_PARA_6GHZ_OP_INFO_PRESENT(he_op_ie + 3)) {
+			u32 len = HE_OPER_PARAMS_LEN +
+				HE_OPER_BSS_COLOR_INFO_LEN + HE_OPER_BASIC_MCS_LEN;
+
+			if (GET_HE_OP_PARA_VHT_OP_INFO_PRESENT(he_op_ie + 3))
+				len += HE_OPER_VHT_OPER_INFO_LEN;
+			if (GET_HE_OP_PARA_CO_HOSTED_BSS(he_op_ie + 3))
+				len += HE_OPER_MAX_COHOST_BSSID_LEN;
+
+			_6g_op_info_ie = he_op_ie + 3 + len;
+		}
+	}
+	return _6g_op_info_ie;
+}
+#endif /* CONFIG_80211AX_HE && CONFIG_IEEE80211_BAND_6GHZ */
+
 /**
- * rtw_ies_get_chbw - get operation ch, bw, offset from IEs of BSS.
+ * _rtw_ies_get_ch_settings - get operation ch, bw, offset from IEs of BSS.
  * @ies: pointer of the first tlv IE
  * @ies_len: length of @ies
  * @ch: pointer of ch, used as output
@@ -2230,15 +2553,14 @@ void dump_ies(void *sel, const u8 *buf, u32 buf_len)
  * @ht: check HT IEs
  * @vht: check VHT IEs, if true imply ht is true
  */
-#if CONFIG_ALLOW_FUNC_2G_5G_ONLY
-RTW_FUNC_2G_5G_ONLY void rtw_ies_get_chbw(u8 *ies, int ies_len, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht)
+static void _rtw_ies_get_ch_settings(u8 *ies, int ies_len, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht)
 {
 	u8 *p;
-	int	ie_len;
+	int ie_len;
 
 	*ch = 0;
 	*bw = CHANNEL_WIDTH_20;
-	*offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
+	*offset = CHAN_OFFSET_NO_EXT;
 
 	p = rtw_get_ie(ies, _DSSET_IE_, &ie_len, ies_len);
 	if (p && ie_len > 0)
@@ -2269,11 +2591,11 @@ RTW_FUNC_2G_5G_ONLY void rtw_ies_get_chbw(u8 *ies, int ies_len, u8 *ch, u8 *bw, 
 
 			if (*bw == CHANNEL_WIDTH_40) {
 				switch (GET_HT_OP_ELE_2ND_CHL_OFFSET(ht_op_ie + 2)) {
-				case SCA:
-					*offset = HAL_PRIME_CHNL_OFFSET_LOWER;
+				case IEEE80211_SCA:
+					*offset = CHAN_OFFSET_UPPER;
 					break;
-				case SCB:
-					*offset = HAL_PRIME_CHNL_OFFSET_UPPER;
+				case IEEE80211_SCB:
+					*offset = CHAN_OFFSET_LOWER;
 					break;
 				}
 			}
@@ -2286,21 +2608,33 @@ RTW_FUNC_2G_5G_ONLY void rtw_ies_get_chbw(u8 *ies, int ies_len, u8 *ch, u8 *bw, 
 
 			vht_op_ie = rtw_get_ie(ies, EID_VHTOperation, &vht_op_ielen, ies_len);
 			if (vht_op_ie && vht_op_ielen) {
-				if (GET_VHT_OPERATION_ELE_CHL_WIDTH(vht_op_ie + 2) >= 1)
+				if (GET_VHT_OPERATION_ELE_CHL_WIDTH(vht_op_ie + 2) >= 1) {
 					*bw = CHANNEL_WIDTH_80;
+					/*
+					Correcting offset if *offset==HAL_PRIME_CHNL_OFFSET_DONT_CARE.
+					AP may support BW 80 for VHT, but only support BW 20 for HT, resulting in no offset being set.
+					*/
+					if (*offset == CHAN_OFFSET_NO_EXT && !rtw_get_offset_by_chbw(*ch, *bw, offset)) {
+						RTW_INFO("%s get channel offset fail, chan=%u, bw=%u\n",
+							__func__, *ch, *bw);
+					}
+				}
 			}
 		}
 #endif /* CONFIG_80211AC_VHT */
-
 	}
 #endif /* CONFIG_80211N_HT */
 }
-#endif
 
-void rtw_bss_get_chbw(WLAN_BSSID_EX *bss, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht)
+#if CONFIG_ALLOW_FUNC_2G_5G_ONLY
+RTW_FUNC_2G_5G_ONLY void rtw_ies_get_chbw(u8 *ies, int ies_len, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht)
 {
-	rtw_ies_get_chbw(bss->IEs + sizeof(NDIS_802_11_FIXED_IEs)
-		, bss->IELength - sizeof(NDIS_802_11_FIXED_IEs)
+	_rtw_ies_get_ch_settings(ies, ies_len, ch, bw, offset, ht, vht);
+}
+
+RTW_FUNC_2G_5G_ONLY void rtw_bss_get_chbw(WLAN_BSSID_EX *bss, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 vht)
+{
+	_rtw_ies_get_ch_settings(BSS_EX_TLV_IES(bss), BSS_EX_TLV_IES_LEN(bss)
 		, ch, bw, offset, ht, vht);
 
 	if (*ch == 0)
@@ -2312,6 +2646,7 @@ void rtw_bss_get_chbw(WLAN_BSSID_EX *bss, u8 *ch, u8 *bw, u8 *offset, u8 ht, u8 
 		rtw_warn_on(1);
 	}
 }
+#endif
 
 #ifdef CONFIG_P2P
 /**
@@ -3425,5 +3760,14 @@ u8 rtw_check_amsdu_disable(u8 mode, u8 spp_opt)
 	else
 		ret = _FALSE;
 	return ret;
+}
+
+char *get_macaddr_str(char *str, void *sel, const u8 *addr)
+{
+	if (sel == RTW_DBGDUMP)
+		snprintf(str, MAC_FMT_LEN, MAC_FMT, MAC_ARG(addr));
+	else
+		snprintf(str, MAC_FMT_LEN, MAC_FMT_SEL, MAC_ARG_SEL(addr));
+	return str;
 }
 

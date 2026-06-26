@@ -124,7 +124,7 @@ bool rtw_is_basic_rate_mix(u8 rate)
 	return 0;
 }
 #ifdef CONFIG_BCN_CNT_CONFIRM_HDL
-int new_bcn_max = 3;
+int new_bcn_max = RTW_BCN_NEW_MAX_CNT;
 #endif
 int cckrates_included(unsigned char *rate, int ratelen)
 {
@@ -568,11 +568,11 @@ void set_bch_bwmode(_adapter *padapter,
 				unsigned char channel,
 				unsigned char channel_offset,
 				unsigned short bwmode,
-				u8 do_rfk)
+				enum rfk_tri_type rt_type)
 {
 	u8 doiqk;
 
-	if (do_rfk == _TRUE) {
+	if (rt_type == RFK_TYPE_FORCE_DO) {
 		doiqk = _TRUE;
 		rtw_hal_set_hwreg(padapter , HW_VAR_DO_IQK , &doiqk);
 	}
@@ -580,7 +580,7 @@ void set_bch_bwmode(_adapter *padapter,
 	/* this driver has only one hwband and 2G/5G only */
 	set_channel_bwmode(padapter, channel, channel_offset, bwmode);
 
-	if (do_rfk == _TRUE) {
+	if (rt_type == RFK_TYPE_FORCE_DO) {
 		doiqk = _FALSE;
 		rtw_hal_set_hwreg(padapter , HW_VAR_DO_IQK , &doiqk);
 	}
@@ -697,7 +697,7 @@ void _clear_cam_entry(_adapter *padapter, u8 entry)
 	rtw_sec_write_cam_ent(padapter, entry, 0, null_sta, null_key);
 }
 
-static void _write_cam(_adapter *adapter, u8 id, u16 ctrl, u8 *mac, u8 *key)
+inline void _write_cam(_adapter *adapter, u8 id, u16 ctrl, u8 *mac, u8 *key)
 {
 #ifdef CONFIG_WRITE_CACHE_ONLY
 	write_cam_cache(adapter, id , ctrl, mac, key);
@@ -707,9 +707,9 @@ static void _write_cam(_adapter *adapter, u8 id, u16 ctrl, u8 *mac, u8 *key)
 #endif
 }
 
-void write_cam(_adapter *adapter, u8 id, u16 ctrl, u8 *mac, u8 *key, bool ext)
+inline void write_cam(_adapter *adapter, u8 id, u16 ctrl, u8 *mac, u8 *key)
 {
-	if (ext) {
+	if (ctrl & BIT(9)) {
 		_write_cam(adapter, id, ctrl, mac, key);
 		_write_cam(adapter, (id + 1), ctrl | BIT(5), mac, (key + 16));
 		RTW_INFO_DUMP("key-0: ", key, 16);
@@ -1298,12 +1298,12 @@ inline void rtw_sec_cam_swap(_adapter *adapter, u8 cam_id_a, u8 cam_id_b)
 
 	/*setp-3. set cam_info*/
 	if (cam_a_used) {
-		_write_cam(adapter, cam_id_b, cache_a.ctrl, cache_a.mac, cache_a.key);
+		write_cam(adapter, cam_id_b, cache_a.ctrl, cache_a.mac, cache_a.key);
 		rtw_camid_set(adapter, cam_id_b);
 	}
 
 	if (cam_b_used) {
-		_write_cam(adapter, cam_id_a, cache_b.ctrl, cache_b.mac, cache_b.key);
+		write_cam(adapter, cam_id_a, cache_b.ctrl, cache_b.mac, cache_b.key);
 		rtw_camid_set(adapter, cam_id_a);
 	}
 }
@@ -1337,7 +1337,7 @@ void rtw_clean_dk_section(_adapter *adapter)
 	for (i = 0; i < 4; i++) {
 		if (rtw_sec_camid_is_used(cam_ctl, i)) {
 			ept_cam_id = rtw_get_empty_cam_entry(adapter, 4);
-			if (ept_cam_id > 0 && ept_cam_id < SEC_CAM_ENT_NUM_SW_LIMIT)
+			if (ept_cam_id > 0)
 				rtw_sec_cam_swap(adapter, i, ept_cam_id);
 		}
 	}
@@ -1511,10 +1511,8 @@ void WMMOnAssocRsp(_adapter *padapter)
 #ifdef CONFIG_WMMPS_STA
 	struct mlme_priv	*pmlmepriv = &(padapter->mlmepriv);
 	struct qos_priv	*pqospriv = &pmlmepriv->qospriv;
-#endif /* CONFIG_WMMPS_STA */
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-	struct registry_priv *regsty = adapter_to_regsty(padapter);
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
+#endif /* CONFIG_WMMPS_STA */	
+
 	acm_mask = 0;
 
 	if (is_supported_5g(pmlmeext->cur_wireless_mode) ||
@@ -1522,13 +1520,6 @@ void WMMOnAssocRsp(_adapter *padapter)
 		aSifsTime = 16;
 	else
 		aSifsTime = 10;
-
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-        if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_10)
-                aSifsTime = 32;
-        else if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_5)
-                aSifsTime = 64;
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
 
 	if (pmlmeinfo->WMM_enable == 0) {
 		padapter->mlmepriv.acm_mask = 0;
@@ -1869,17 +1860,29 @@ void HT_caps_handler(_adapter *padapter, PNDIS_802_11_VARIABLE_IEs pIE)
 
 	pmlmeinfo->HT_caps_enable = 1;
 
-	for (i = 0; i < (pIE->Length); i++)
+	for (i = 0; i < (pIE->Length); i++) {
+		if (i != 2) {
+			/*	Commented by Albert 2010/07/12 */
+			/*	Got the endian issue here. */
 			pmlmeinfo->HT_caps.u.HT_cap[i] &= *(pIE->data + i);
+		} else {
+			/* AMPDU Parameters field */
 
-	/* Get MIN of MAX AMPDU Length Exp */
-	max_AMPDU_len = GET_HT_CAP_ELE_MAX_AMPDU_LEN_EXP(pIE->data);
-	max_AMPDU_len = rtw_min((pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para & 0x3), max_AMPDU_len);
+			/* Get MIN of MAX AMPDU Length Exp */
+			if ((pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para & 0x3) > (*(pIE->data + i) & 0x3))
+				max_AMPDU_len = (*(pIE->data + i) & 0x3);
+			else
+				max_AMPDU_len = (pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para & 0x3);
 
-	/* Get MAX of MIN MPDU Start Spacing */
-	min_MPDU_spacing = GET_HT_CAP_ELE_MIN_MPDU_S_SPACE(pIE->data);
-	min_MPDU_spacing = rtw_max((pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para & 0x1c), (min_MPDU_spacing << 2));
-	pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para = max_AMPDU_len | min_MPDU_spacing;
+			/* Get MAX of MIN MPDU Start Spacing */
+			if ((pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para & 0x1c) > (*(pIE->data + i) & 0x1c))
+				min_MPDU_spacing = (pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para & 0x1c);
+			else
+				min_MPDU_spacing = (*(pIE->data + i) & 0x1c);
+
+			pmlmeinfo->HT_caps.u.HT_cap_element.AMPDU_para = max_AMPDU_len | min_MPDU_spacing;
+		}
+	}
 
 	/*	Commented by Albert 2010/07/12 */
 	/*	Have to handle the endian issue after copying. */
@@ -2426,7 +2429,7 @@ static int _rtw_get_bcn_keys(u8 *cap_info, u32 buf_len, u8 def_ch
 {
 	int left;
 	u16 capability;
-	unsigned char *pos;
+	u8 *pos;
 	struct rtw_ieee802_11_elems *elems = NULL;
 	int ret = _FALSE;
 
@@ -2466,7 +2469,7 @@ static int _rtw_get_bcn_keys(u8 *cap_info, u32 buf_len, u8 def_ch
 
 #ifdef CONFIG_STA_MULTIPLE_BSSID
 	if (elems->mbssid && mbssid_idx) {
-		if (rtw_ieee802_11_override_elems_by_mbssid(elems->mbssid - 2, elems->mbssid_len + 2, mbssid_idx, elems, 1) == ParseFailed)
+		if (rtw_ieee802_11_override_elems_by_mbssid(pos, left, mbssid_idx, elems, 1) == ParseFailed)
 			return _FALSE;
 		if (elems->non_tx_bssid_cap) {
 			if (elems->non_tx_bssid_cap_len != 2)
@@ -2682,16 +2685,6 @@ exit:
 	return ret;
 }
 
-static void rtw_csa_update_cur_network(_adapter *adapter, u8 *pframe, u32 packet_len)
-{
-	WLAN_BSSID_EX *cur_network = &(adapter->mlmepriv.cur_network.network);
-
-	cur_network->IELength = packet_len - sizeof(struct rtw_ieee80211_hdr_3addr);
-	_rtw_memcpy(cur_network->IEs, (pframe + sizeof(struct rtw_ieee80211_hdr_3addr)),
-				cur_network->IELength);
-	RTW_INFO(FUNC_ADPT_FMT"\n", FUNC_ADPT_ARG(adapter));
-}
-
 int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 {
 	u8 *pbssid = GetAddr3Ptr(pframe);
@@ -2703,6 +2696,7 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 	u8 ifbmp_s = rtw_mi_get_ld_sta_ifbmp(Adapter);
 	struct dvobj_priv *dvobj = adapter_to_dvobj(Adapter);
 	struct mlme_ext_priv *pmlmeext = &Adapter->mlmeextpriv;
+	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
 
 	if (is_client_associated_to_ap(Adapter) == _FALSE)
 		goto exit_success;
@@ -2720,6 +2714,7 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 		recv_beacon.ssid_len = cur_beacon->ssid_len;
 	}
 
+#ifdef CONFIG_ECSA
 	if (check_fwstate(pmlmepriv, WIFI_CSA_UPDATE_BEACON)) {
 		u8 c_ch, c_bw, c_offset;
 		bool bw_offset_changed = _FALSE;
@@ -2727,6 +2722,11 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 		c_ch = pmlmeext->cur_channel;
 		c_bw = pmlmeext->cur_bwmode;
 		c_offset = pmlmeext->cur_ch_offset;
+
+		#ifdef DBG_CSA
+		RTW_INFO("CSA : Wait AP for updating its beacon, wait %u beacon, current.ch = %u, recv_beacon.ch = %u\n",
+			pmlmepriv->bcn_cnts_after_csa + 1, c_ch, recv_beacon.ch);
+		#endif
 
 		/*
 		* Case 1 : channel is different
@@ -2746,23 +2746,23 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 			pmlmepriv->bcn_cnts_after_csa = 0;
 		}
 
-		rtw_csa_update_cur_network(Adapter, pframe, packet_len);
 		_rtw_memcpy(cur_beacon, &recv_beacon, sizeof(recv_beacon));
-		RTW_INFO("csa : recv_beacon ch/bw/offset = %u,%u,%u\n",
-			recv_beacon.ch, recv_beacon.bw, recv_beacon.offset);
-		RTW_INFO("csa : before update our bw/offset, current bw/offset = %u,%u\n",
-			c_bw, c_offset);
-		/* rtw_dump_bcn_keys(RTW_DBGDUMP, &recv_beacon); */
-
 		clr_fwstate(pmlmepriv, WIFI_CSA_UPDATE_BEACON);
 		/* the radar detect flow may need this */
 		if (check_fwstate(pmlmepriv, WIFI_CSA_SKIP_CHECK_BEACON))
 			clr_fwstate(pmlmepriv, WIFI_CSA_SKIP_CHECK_BEACON);
 		_cancel_timer_async(&pmlmeext->csa_timer);
 
+		rtw_ecsa_update_sta_mlme(Adapter, pframe, packet_len);
+
+		RTW_INFO("CSA : recv_beacon ch/bw/offset = %u,%u,%u\n",
+			recv_beacon.ch, recv_beacon.bw, recv_beacon.offset);
+		RTW_INFO("CSA : before update our bw/offset, current bw/offset = %u,%u\n",
+			c_bw, c_offset);
+
 		/* Current bw/offset is different from AP */
 		if (c_bw != recv_beacon.bw || c_offset != recv_beacon.offset) {
-			RTW_INFO("csa : need to sync bw/offset with AP\n");
+			RTW_INFO("CSA : need to sync bw/offset with AP\n");
 			bw_offset_changed = _TRUE;
 			pmlmeext->cur_bwmode = recv_beacon.bw;
 			pmlmeext->cur_ch_offset = recv_beacon.offset;
@@ -2770,7 +2770,7 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 
 		if (rtw_adjust_chbw(Adapter, pmlmeext->cur_channel,
 				&pmlmeext->cur_bwmode, &pmlmeext->cur_ch_offset)) {
-			RTW_INFO("csa : limit bandwith by sw capability\n");
+			RTW_INFO("CSA : limit bandwith by sw capability\n");
 			bw_offset_changed = _TRUE;
 		}
 
@@ -2786,13 +2786,13 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 			#endif
 			{
 				#if CONFIG_DFS && CONFIG_IEEE80211_BAND_5GHZ
-				rtw_dfs_rd_en_dec_on_mlme_act(dvobj_get_primary_adapter(dvobj), NULL, MLME_OPCH_SWITCH, 0);
+				rtw_dfs_rd_en_dec_on_mlme_act(GET_PRIMARY_LINK(dvobj_get_primary_adapter(dvobj)), MLME_OPCH_SWITCH, 0);
 				#endif
 				rtw_set_chbw_cmd(Adapter, c_ch, c_bw, c_offset, 0);
 			}
-			RTW_INFO("csa : after update bw/offset, new bw/offset = %u,%u\n", c_bw, c_offset);
+			RTW_INFO("CSA : after update bw/offset, new bw/offset = %u,%u\n", c_bw, c_offset);
 		} else {
-			RTW_INFO("csa : our bw/offset is same as AP\n");
+			RTW_INFO("CSA : our bw/offset is same as AP\n");
 		}
 
 #if defined(CONFIG_IOCTL_CFG80211) && (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 5, 0))
@@ -2807,8 +2807,9 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 		rtw_iqk_cmd(Adapter, 0);
 		rtw_csa_sta_update_cap_cmd(Adapter);
 
-		RTW_INFO("csa : update beacon done, WIFI_CSA_UPDATE_BEACON is clear\n");
+		RTW_INFO("CSA : update beacon done, WIFI_CSA_UPDATE_BEACON is clear\n");
 	}
+#endif /* CONFIG_ECSA */
 
 #ifdef CONFIG_BCN_CNT_CONFIRM_HDL
 	if (_rtw_memcmp(&recv_beacon, cur_beacon, sizeof(recv_beacon)) == _TRUE)
@@ -2833,7 +2834,7 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 	}
 
 	/* if counter >= max, it means beacon is changed really */
-	if (pmlmepriv->new_beacon_cnts >= new_bcn_max)
+	if ((new_bcn_max != 0) && (pmlmepriv->new_beacon_cnts >= new_bcn_max))
 #else
 	if (_rtw_memcmp(&recv_beacon, cur_beacon, sizeof(recv_beacon)) == _FALSE)
 #endif
@@ -2850,6 +2851,37 @@ int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len)
 		rtw_dump_bcn_keys(RTW_DBGDUMP, &recv_beacon);
 
 		rtw_bcn_key_err_fix(cur_beacon, &recv_beacon);
+
+		if (recv_beacon.ssid_len != cur_beacon->ssid_len) {
+			pmlmeinfo->illegal_beacon_code |= SSID_LENGTH_CHANGED;
+			pmlmeinfo->illegal_beacon_code |= SSID_CHANGED;
+			RTW_WARN("%s: SSID length changes, new %d old %d\n", __func__,
+					recv_beacon.ssid_len, cur_beacon->ssid_len);
+			RTW_INFO_DUMP("[old ssid]: ", cur_beacon->ssid, cur_beacon->ssid_len);
+			RTW_INFO_DUMP("[new ssid]: ", recv_beacon.ssid, cur_beacon->ssid_len);
+		} else if ((_rtw_memcmp(recv_beacon.ssid,
+					cur_beacon->ssid,
+					cur_beacon->ssid_len) == _FALSE)) {
+			pmlmeinfo->illegal_beacon_code |= SSID_CHANGED;
+			RTW_WARN("%s: SSID changed\n", __func__);
+			RTW_INFO_DUMP("[old ssid]: ", cur_beacon->ssid, cur_beacon->ssid_len);
+			RTW_INFO_DUMP("[new ssid]: ", recv_beacon.ssid, cur_beacon->ssid_len);
+		}
+
+		if (recv_beacon.ch != cur_beacon->ch)
+			pmlmeinfo->illegal_beacon_code |= BEACON_CHANNEL_CHANGED;
+		if (recv_beacon.encryp_protocol != cur_beacon->encryp_protocol)
+			pmlmeinfo->illegal_beacon_code |= ENCRYPT_PROTOCOL_CHANGED;
+		if (recv_beacon.pairwise_cipher != cur_beacon->pairwise_cipher)
+			pmlmeinfo->illegal_beacon_code |= PAIRWISE_CIPHER_CHANGED;
+		if (recv_beacon.group_cipher != cur_beacon->group_cipher)
+			pmlmeinfo->illegal_beacon_code |= GROUP_CIPHER_CHANGED;
+		if (recv_beacon.akm != cur_beacon->akm)
+			pmlmeinfo->illegal_beacon_code |= IS_8021X_CHANGED;
+#ifdef PRIVATE_R
+		if ((pmlmeinfo->illegal_beacon_code & ~(SSID_CHANGED|SSID_LENGTH_CHANGED)) != 0)
+			return _FAIL;
+#endif /* PRIVATE_R */
 
 		if (rtw_bcn_key_compare(cur_beacon, &recv_beacon) == _FALSE)
 			goto exit;
@@ -2921,134 +2953,102 @@ void update_beacon_info(_adapter *padapter, u8 *pframe, uint pkt_len, struct sta
 	}
 }
 
-#if CONFIG_DFS
 void process_csa_ie(_adapter *padapter, u8 *ies, uint ies_len)
 {
+#ifdef CONFIG_ECSA
 	struct rf_ctl_t *rfctl = adapter_to_rfctl(padapter);
 	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
 	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
-	unsigned int i, j, countdown;
-	PNDIS_802_11_VARIABLE_IEs pIE, sub_pie;
-	u8 ch = 0, csa_ch_offset = 0, csa_ch_width = 0, csa_ch_freq_seg0 = 0, csa_ch_freq_seg1 = 0, csa_switch_cnt = 0;
+	struct ieee80211_info_element *ie;
+	u8 *wide_bw_ie;
+	uint wide_bw_ie_len;
+	u8 csa_ch = 0, csa_offset = 0, csa_ch_width = 0xff, seg_0 = 0, seg_1 = 0;
+	u8 csa_switch_cnt = 0, csa_mode = 0;
+	u8 ecsa_mode = 0, ecsa_op_class = 0, ecsa_ch = 0, ecsa_switch_cnt = 0;
 
 	/* compare with scheduling CSA to block incoming CSA IE */
-	if (rfctl->csa_ch || check_fwstate(pmlmepriv, WIFI_CSA_UPDATE_BEACON))
+	if (rtw_mr_is_ecsa_running(rfctl)
+		|| check_fwstate(pmlmepriv, WIFI_CSA_UPDATE_BEACON))
 		return;
 
-	for (i = 0; i + 1 < ies_len;) {
-		pIE = (PNDIS_802_11_VARIABLE_IEs)(ies + i);
-
-		switch (pIE->ElementID) {
+	for_each_ie(ie, ies, ies_len) {
+		switch (ie->id) {
 		case WLAN_EID_CHANNEL_SWITCH:
-			ch = *(pIE->data + 1);
-			csa_switch_cnt = *(pIE->data + 2);
+			csa_mode = *(ie->data);
+			csa_ch = *(ie->data + 1);
+			csa_switch_cnt = *(ie->data + 2);
+
+			RTW_INFO("CSA : CHANNEL_SWITCH IE, mode = %u, ch = %u, switch count = %u\n",
+				csa_mode, csa_ch, csa_switch_cnt);
 			break;
+		/* This element is not necessary for channel switching */
 		case WLAN_EID_SECONDARY_CHANNEL_OFFSET:
-			csa_ch_offset = *(pIE->data);
+			csa_offset = *(ie->data);
+
+			RTW_INFO("CSA : SECONDARY_CHANNEL_OFFSET IE, secondary_offset = %u\n",
+				csa_offset);
 			break;
-		case WLAN_EID_WIDE_BANDWIDTH_CHANNEL_SWITCH:
-			csa_ch_width = *(pIE->data);
-			csa_ch_freq_seg0 = *(pIE->data+1);
-			csa_ch_freq_seg1 = *(pIE->data+2);
-			/* RTW_INFO("bw:%02x center_freq_0:%d center_freq_1:%d, ch=%d\n"
-					, csa_ch_width, csa_ch_freq_seg0, csa_ch_freq_seg1, ch); */
+		case WLAN_EID_VHT_WIDE_BW_CHSWITCH:
+			csa_ch_width = *(ie->data);
+			seg_0 = *(ie->data + 1);
+			seg_1 = *(ie->data + 2);
+
+			RTW_INFO("CSA : WIDE_BW_CHSWITCH IE, channel width = %u, segment_0 = %u, segment_1 = %u\n",
+				csa_ch_width, seg_0, seg_1);
 			break;
 		case WLAN_EID_CHANNEL_SWITCH_WRAPPER:
-			for(j=0; j + 1 < pIE->Length;) {
-				sub_pie = (PNDIS_802_11_VARIABLE_IEs)(ies + i + j + 2);
-				if(sub_pie->ElementID == WLAN_EID_WIDE_BANDWIDTH_CHANNEL_SWITCH) {
-					csa_ch_width = *(sub_pie->data);
-					csa_ch_freq_seg0 = *(sub_pie->data+1);
-					csa_ch_freq_seg1 = *(sub_pie->data+2);
-					/* RTW_INFO("2. sub_IE:%02x IE_length:%02x bw:%02x center_freq_0:%d center_freq_1:%d, ch=%d\n"
-					, sub_pie->ElementID, sub_pie->Length, csa_ch_width, csa_ch_freq_seg0, csa_ch_freq_seg1, ch); */
-				}
-				j += (sub_pie->Length + 2);
+			wide_bw_ie = rtw_get_ie(ie->data, WLAN_EID_VHT_WIDE_BW_CHSWITCH, &wide_bw_ie_len, ie->len);
+			if (wide_bw_ie) {
+				csa_ch_width = *(wide_bw_ie + 2);
+				seg_0 = *(wide_bw_ie + 3);
+				seg_1 = *(wide_bw_ie + 4);
+
+				RTW_INFO("CSA : WIDE_BW_CHSWITCH IE, channel width = %u, segment_0 = %u, segment_1 = %u\n",
+					csa_ch_width, seg_0, seg_1);
 			}
 			break;
-#ifdef CONFIG_ECSA
 		case WLAN_EID_ECSA:
-			rfctl->ecsa_mode = *(pIE->data + 0);
-			rfctl->ecsa_op_class = *(pIE->data + 1);
-			ch = *(pIE->data + 2);
-			csa_switch_cnt = *(pIE->data + 3);
+			ecsa_mode = *(ie->data);
+			ecsa_op_class = *(ie->data + 1);
+			ecsa_ch = *(ie->data + 2);
+			ecsa_switch_cnt = *(ie->data + 3);
 
-			rtw_get_bw_offset_by_op_class_ch(rfctl->ecsa_op_class,
-							 ch, &csa_ch_width,
-							 &csa_ch_offset);
-			/* change to ieee offset */
-			switch (csa_ch_offset) {
-			case HAL_PRIME_CHNL_OFFSET_LOWER:
-				csa_ch_offset = IEEE80211_HT_IE_CHA_SEC_BELOW;
-				break;
-			case HAL_PRIME_CHNL_OFFSET_UPPER:
-				csa_ch_offset = IEEE80211_HT_IE_CHA_SEC_ABOVE;
-				break;
-			default:
-				csa_ch_offset = IEEE80211_HT_IE_CHA_SEC_NONE;
-				break;
-			}
-
-			/* change to ieee channel width */
-			switch(csa_ch_width) {
-				case CHANNEL_WIDTH_20:
-				case CHANNEL_WIDTH_40:
-					csa_ch_width = 0;
-					break;
-				case CHANNEL_WIDTH_80:
-				case CHANNEL_WIDTH_160:
-				case CHANNEL_WIDTH_80_80:
-					csa_ch_width = 1;
-					break;
-				default:
-					csa_ch_width = 0;
-				break;
-			}
-
-			RTW_INFO("ECSA: mode=%d, class=%d, ch=%d, cnt=%d\n",
-				 rfctl->ecsa_mode, rfctl->ecsa_op_class,
-				 ch, csa_switch_cnt);
+			RTW_INFO("CSA : EXT_CHANNEL_SWITCH IE, mode = %u, op class = %u, ch = %u, switch count = %u\n",
+				ecsa_mode, ecsa_op_class, ecsa_ch, ecsa_switch_cnt);
 			break;
-#endif
 		default:
 			break;
 		}
-
-		i += (pIE->Length + 2);
 	}
 
-	if (ch != 0) {
-		struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
-		_adapter *pri_adapter = dvobj_get_primary_adapter(dvobj);
-		u8 ifbmp_m = rtw_mi_get_ap_mesh_ifbmp(pri_adapter);
-
-		rfctl->csa_ch = ch;
-		rfctl->csa_switch_cnt = csa_switch_cnt;
-		rfctl->csa_ch_offset = csa_ch_offset;
-		rfctl->csa_ch_width = csa_ch_width;
-		rfctl->csa_ch_freq_seg0 = csa_ch_freq_seg0;
-		rfctl->csa_ch_freq_seg1 = csa_ch_freq_seg1;
-
-		#ifdef CONFIG_AP_MODE
-		if(ifbmp_m) {
-			rfctl->ap_csa_en = STA_RX_CSA;
-			rfctl->ap_csa_wait_update_bcn = 0;
-			rfctl->ap_csa_ch = ch;
-			rfctl->ap_csa_switch_cnt = csa_switch_cnt;
-			rtw_set_ap_csa_cmd(pri_adapter);
+	/* Check conflict of CSA IE and ECSA IE */
+	if (rtw_is_ecsa_enabled(padapter) && ecsa_ch != 0) {
+		if (csa_ch == 0) { /* has ECSA IE, no CSA IE */
+			csa_mode = ecsa_mode;
+			csa_switch_cnt = ecsa_switch_cnt;
+			csa_ch = ecsa_ch;
+		} else if (csa_mode != ecsa_mode ||
+				csa_ch != ecsa_ch ||
+				csa_switch_cnt != ecsa_switch_cnt) { /*has both IE, but conflict */
+			RTW_ERR("CSA : There has a conflict of CSA IE and ECSA IE\n");
+			return;
 		}
-		#endif
-
-		set_fwstate(&pri_adapter->mlmepriv, WIFI_CSA_SKIP_CHECK_BEACON);
-
-		countdown = pmlmeinfo->network.Configuration.BeaconPeriod * (csa_switch_cnt+1); /* ms */
-		RTW_INFO("csa: set countdown timer to %d ms\n", countdown);
-		_set_timer(&pri_adapter->mlmeextpriv.csa_timer, countdown);
-
 	}
+
+	if (csa_ch != 0) {
+		u8 csa_band;
+		u8 csa_bw = 0; /* handle at ECSA function, fill 0 here */
+
+		csa_band = (csa_ch > 14) ? BAND_ON_5G : BAND_ON_24G;
+
+		rtw_hal_trigger_csa_start(padapter, CSA_STA_RX_CSA_IE,
+			csa_mode, ecsa_op_class, csa_switch_cnt,
+			csa_band, csa_ch, csa_bw, csa_offset,
+			csa_ch_width, seg_0, seg_1);
+	}
+#endif /* CONFIG_ECSA */
 }
-#endif /* CONFIG_DFS */
 
 enum eap_type parsing_eapol_packet(_adapter *padapter, u8 *key_payload, struct sta_info *psta, u8 trx_type)
 {
@@ -3568,9 +3568,7 @@ void update_capinfo(PADAPTER Adapter, u16 updateCap)
 	struct mlme_ext_priv	*pmlmeext = &Adapter->mlmeextpriv;
 	struct mlme_ext_info	*pmlmeinfo = &(pmlmeext->mlmext_info);
 	BOOLEAN		ShortPreamble;
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-	struct registry_priv *regsty = adapter_to_regsty(Adapter);
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
+
 	/* Check preamble mode, 2005.01.06, by rcnjko. */
 	/* Mark to update preamble value forever, 2008.03.18 by lanhsin */
 	/* if( pMgntInfo->RegPreambleMode == PREAMBLE_AUTO ) */
@@ -3613,12 +3611,6 @@ void update_capinfo(PADAPTER Adapter, u16 updateCap)
 			pmlmeinfo->slotTime = NON_SHORT_SLOT_TIME;
 		}
 	}
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-	if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_10)
-		pmlmeinfo->slotTime = SLOT_TIME_10M;
-	else if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_5)
-		pmlmeinfo->slotTime = SLOT_TIME_5M;
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
 
 	rtw_hal_set_hwreg(Adapter, HW_VAR_SLOT_TIME, &pmlmeinfo->slotTime);
 
@@ -4184,8 +4176,13 @@ void rtw_alloc_macid(_adapter *padapter, struct sta_info *psta)
 
 		#ifndef SEC_DEFAULT_KEY_SEARCH
 		/* for BMC data TX with force camid */
-		if (is_bc_sta && rtw_sec_camid_is_used(dvobj_to_sec_camctl(dvobj), i))
-			continue;
+		if (is_bc_sta) {
+			if (rtw_sec_camid_is_used(dvobj_to_sec_camctl(dvobj), i))
+				continue;
+			if (_rtw_camctl_chk_cap(padapter, SEC_CAP_CHK_EXTRA_SEC) &&
+			    rtw_sec_camid_is_used(dvobj_to_sec_camctl(dvobj), i + 1))
+				continue;
+		}
 		#endif
 
 		if (!rtw_macid_is_used(macid_ctl, i))
@@ -4690,6 +4687,22 @@ _adapter *dvobj_get_unregisterd_adapter(struct dvobj_priv *dvobj)
 
 	for (i = 0; i < dvobj->iface_nums; i++) {
 		if (dvobj->padapters[i]->registered == 0)
+			break;
+	}
+
+	if (i < dvobj->iface_nums)
+		adapter = dvobj->padapters[i];
+
+	return adapter;
+}
+
+_adapter *dvobj_get_netif_up_adapter(struct dvobj_priv *dvobj)
+{
+	_adapter *adapter = NULL;
+	int i;
+
+	for (i = 0; i < dvobj->iface_nums; i++) {
+		if (dvobj->padapters[i]->netif_up)
 			break;
 	}
 
@@ -5712,8 +5725,10 @@ int rtw_dev_nlo_info_set(struct pno_nlo_info *nlo_info, pno_ssid_t *ssid,
 		return 0;
 	}
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 	fs = get_fs();
 	set_fs(KERNEL_DS);
+#endif
 
 	source = rtw_zmalloc(2048);
 
@@ -5727,7 +5742,9 @@ int rtw_dev_nlo_info_set(struct pno_nlo_info *nlo_info, pno_ssid_t *ssid,
 		rtw_mfree(source, 2048);
 	}
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 	set_fs(fs);
+#endif
 	filp_close(fp, NULL);
 
 	RTW_INFO("-%s-\n", __func__);

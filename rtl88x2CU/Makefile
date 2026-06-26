@@ -8,8 +8,11 @@ EXTRA_CFLAGS += -O1
 #EXTRA_CFLAGS += -Wshadow -Wpointer-arith -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes
 
 EXTRA_CFLAGS += -Wno-unused-variable
+EXTRA_CFLAGS += -Wno-expansion-to-defined
 #EXTRA_CFLAGS += -Wno-unused-value
-#EXTRA_CFLAGS += -Wno-unused-label
+EXTRA_CFLAGS += -Wno-unused-label
+EXTRA_CFLAGS += -Wno-array-bounds
+EXTRA_CFLAGS += -Wno-incompatible-pointer-types
 #EXTRA_CFLAGS += -Wno-unused-parameter
 #EXTRA_CFLAGS += -Wno-unused-function
 #EXTRA_CFLAGS += -Wno-unused
@@ -70,6 +73,7 @@ CONFIG_SDIO_HCI = n
 CONFIG_GSPI_HCI = n
 ########################## Features ###########################
 CONFIG_AP_MODE = y
+CONFIG_ECSA = y
 CONFIG_P2P = y
 CONFIG_MP_INCLUDED = y
 CONFIG_POWER_SAVING = y
@@ -87,10 +91,17 @@ CONFIG_TXPWR_BY_RATE = y
 CONFIG_TXPWR_BY_RATE_EN = y
 CONFIG_TXPWR_LIMIT = y
 CONFIG_TXPWR_LIMIT_EN = n
-CONFIG_RTW_REGDB = rtk
+
+####################### RTW regulatory DB selection  ######################
+# RTW regulatory database version to select
+# *MUST* config to match the certification status of shipping product,
+# otherwise regression issue on regulatory may happen.
+CONFIG_RTW_REGDB = rtk_68-47
+
 ########################## Initial Channel Plan  ##########################
 # XX: unspecified
 CONFIG_RTW_COUNTRY_CODE = XX
+CONFIG_RTW_EXTRA_ALPHA2 = XX
 # 0xFFFF: unspecified
 CONFIG_RTW_CHPLAN = 0xFFFF
 # 0xFFFF: unspecified
@@ -100,9 +111,10 @@ CONFIG_RTW_CHPLAN_6G = 0xFFFF
 CONFIG_80211D = y
 # 0: disable, 1: enable, 2: enable when INIT/USER set world wide mode
 CONFIG_RTW_COUNTRY_IE_SLAVE_EN_MODE = 0
-# BIT0: take intersection when having multiple received IEs, otherwise choose effected one from received IEs
+# BIT0: deprecated BIT
 # BIT1: consider all environment BSSs, otherwise associated BSSs only
-CONFIG_RTW_COUNTRY_IE_SLAVE_FLAGS = 0x01
+# BIT2: consider all environment BSSs with majority selection (implys BIT1)
+CONFIG_RTW_COUNTRY_IE_SLAVE_FLAGS = 0x00
 
 ########################## EDCCA for regulatory ##########################
 # NORMAL: Without regulatory consideration
@@ -127,21 +139,12 @@ CONFIG_RTW_IPCAM_APPLICATION = n
 CONFIG_RTW_REPEATER_SON = n
 CONFIG_ICMP_VOQ = n
 CONFIG_IP_R_MONITOR = n #arp VOQ and high rate
-# user priority mapping rule : tos, dscp
+# user priority mapping rule for ipv4 : tos, dscp
 CONFIG_RTW_UP_MAPPING_RULE = tos
 CONFIG_RTW_MBO = n
 CONFIG_WAKE_ON_BT = n
 CONFIG_HIGH_PRIORITY_CMD_THREAD = n
 CONFIG_RTW_DISABLE_HW_PDN = n
-# CONFIG_RTKM - n/m/y for not support / standalone / built-in
-CONFIG_RTKM ?= n
-########################## Android ###########################
-# CONFIG_RTW_ANDROID - 0: no Android, 4/5/6/7/8/9/10/11 : Android version
-CONFIG_RTW_ANDROID = 11
-
-ifeq ($(shell test $(CONFIG_RTW_ANDROID) -gt 0; echo $$?), 0)
-EXTRA_CFLAGS += -DCONFIG_RTW_ANDROID=$(CONFIG_RTW_ANDROID)
-endif
 
 ########################## Debug ###########################
 CONFIG_RTW_DEBUG = y
@@ -151,7 +154,7 @@ CONFIG_RTW_LOG_LEVEL = 3
 
 # enable /proc/net/rtlxxxx/ debug interfaces
 CONFIG_PROC_DEBUG = y
-
+CONFIG_SELF_DIAG_INFO = n
 ######################## Wake On Lan ##########################
 CONFIG_WOWLAN = y
 #bit2: deauth, bit1: unicast, bit0: magic pkt.
@@ -167,21 +170,38 @@ CONFIG_GPIO_WAKEUP = y
 # you are just able to modify the CONFIG_WAKEUP_GPIO_IDX with customized requirement.
 CONFIG_WAKEUP_GPIO_IDX = default
 CONFIG_HIGH_ACTIVE_DEV2HST = n
+############# Wakeup GPIO level setting policy during driver init ##############
+# 0: default - depend on CONFIG_HIGH_ACTIVE_DEV2HST, 1: set to LOW
+CONFIG_WAKEUP_GPIO_DFT_LVL_POLICY = 0
+#### Trigger bcn comparison or disconnect after N consecutive mismatched beacons ####
+CONFIG_BCN_CNT_CONFIRM_HDL = y
+# Number of consecutive mismatched beacon keys before beacon comparison and disconnect
+# CONFIG_BCN_NEW_MAX_CNT = 0 will skip the beacon check
+CONFIG_BCN_NEW_MAX_CNT = 3
 ######### only for USB #########
 CONFIG_ONE_PIN_GPIO = n
 CONFIG_HIGH_ACTIVE_HST2DEV = n
 CONFIG_PNO_SUPPORT = n
+CONFIG_PNO_DRV_SCHED_SCAN = n
 CONFIG_PNO_SET_DEBUG = n
 CONFIG_MDNS_OFFLOAD = n
 CONFIG_AP_WOWLAN = n
 ######### Notify SDIO Host Keep Power During Syspend ##########
 CONFIG_RTW_SDIO_PM_KEEP_POWER = y
+
+############# Dynamic alloc/release IRQ for SDIO ##############
+# 0: static allocated, >= 1: release when suspend, >= 2: release when IPS
+CONFIG_RTW_SDIO_RELEASE_IRQ = 2
+
 ###################### MP HW TX MODE FOR VHT #######################
 CONFIG_MP_VHT_HW_TX_MODE = n
 ###################### ROAMING #####################################
 CONFIG_LAYER2_ROAMING = y
 #bit0: ROAM_ON_EXPIRED, #bit1: ROAM_ON_RESUME, #bit2: ROAM_ACTIVE
+#bit3: ROAM_QUICK_SCAN
 CONFIG_ROAMING_FLAG = 0x3
+# 2:2G, 5:5G, 52:5G-2G
+CONFIG_ROAM_SCAN_ORDER = 52
 ####################### Security Memory ############################
 # Define for using dma_declare_coherent_memory DMA API.
 # User Must set the SECURE_DMA_MEM_ADDR and SECURE_DMA_MEM_SIZE.
@@ -189,6 +209,49 @@ CONFIG_ROAMING_FLAG = 0x3
 CONFIG_SECURE_DMA = n
 CONFIG_SECURE_DMA_MEM_ADDR = 0
 CONFIG_SECURE_DMA_MEM_SIZE = 3686400
+
+########################## Android ###########################
+# CONFIG_RTW_ANDROID - 0: no Android, 4/5/6/7/8/9/10/11 : Android version
+CONFIG_RTW_ANDROID = 16
+
+ifeq ($(shell test $(CONFIG_RTW_ANDROID) -gt 0; echo $$?), 0)
+EXTRA_CFLAGS += -DCONFIG_RTW_ANDROID=$(CONFIG_RTW_ANDROID)
+
+# For BAZEL BUILD
+CONFIG_GKI_BAZEL = n
+
+ifeq ($(CONFIG_GKI_BAZEL), y)
+# UNUSED DUMMY INFO
+KERNELRELEASE = GKI
+KVER  := $(shell uname -r)
+KSRC := /lib/modules/$(KVER)/build
+DRV_FOLDER = $(notdir $(shell pwd))
+src = .
+
+# USED FOR BUILD.bazel
+FILEGROUP_LIST = $(MODULE_NAME)-y
+KERNEL_BUILD = //common:rtkstb_tv
+DEP = //common:all_headers
+TEXT_HDRS = os_dep/linux/rtw_cfg.c core/regdb/rtw_regdb_rtk_common.c
+EXTRA_CFLAGS += -I./os_dep/linux -I./core/regdb
+
+# COMPILER OPTION
+EXTRA_CFLAGS += -Wno-uninitialized
+EXTRA_CFLAGS += -Wno-enum-conversion
+EXTRA_CFLAGS += -Wno-fortify-source
+EXTRA_CFLAGS += -Wno-invalid-source-encoding
+EXTRA_CFLAGS += -Wno-tautological-pointer-compare
+EXTRA_CFLAGS += -Wno-tautological-overlap-compare
+EXTRA_CFLAGS += -Wno-pointer-bool-conversion
+EXTRA_CFLAGS += -Wno-parentheses-equality
+EXTRA_CFLAGS += -Wno-self-assign
+EXTRA_CFLAGS += -Wno-header-guard
+EXTRA_CFLAGS += -Wno-implicit-fallthrough
+EXTRA_CFLAGS += -Wno-unused-but-set-parameter
+EXTRA_CFLAGS += -Wno-array-bounds
+EXTRA_CFLAGS += -Wno-undef
+endif
+endif
 ###################### Platform Related #######################
 CONFIG_PLATFORM_I386_PC = n
 CONFIG_PLATFORM_ANDROID_X86 = n
@@ -1118,6 +1181,10 @@ ifeq ($(CONFIG_AP_MODE), y)
 EXTRA_CFLAGS += -DCONFIG_AP_MODE
 endif
 
+ifeq ($(CONFIG_ECSA), y)
+EXTRA_CFLAGS += -DCONFIG_ECSA
+endif
+
 ifeq ($(CONFIG_P2P), y)
 EXTRA_CFLAGS += -DCONFIG_P2P
 ifneq ($(CONFIG_AP_MODE), y)
@@ -1167,6 +1234,10 @@ endif
 
 ifeq ($(CONFIG_EFUSE_CONFIG_FILE), y)
 EXTRA_CFLAGS += -DCONFIG_EFUSE_CONFIG_FILE
+
+#efuse file enable mode, 0:disable, 1:prefer HW, 2:prefer SW
+CONFIG_RTW_EFUSE_FILE_EN_MODE = 1
+EXTRA_CFLAGS += -DCONFIG_RTW_EFUSE_FILE_EN_MODE=$(CONFIG_RTW_EFUSE_FILE_EN_MODE)
 
 #EFUSE_MAP_PATH
 USER_EFUSE_MAP_PATH ?=
@@ -1233,6 +1304,9 @@ endif
 ifneq ($(CONFIG_RTW_COUNTRY_CODE), XX)
 EXTRA_CFLAGS += -DCONFIG_RTW_COUNTRY_CODE=\"$(CONFIG_RTW_COUNTRY_CODE)\"
 endif
+ifneq ($(CONFIG_RTW_EXTRA_ALPHA2), XX)
+EXTRA_CFLAGS += -DCONFIG_RTW_EXTRA_ALPHA2=\"$(CONFIG_RTW_EXTRA_ALPHA2)\"
+endif
 ifneq ($(CONFIG_RTW_CHPLAN), 0xFFFF)
 EXTRA_CFLAGS += -DCONFIG_RTW_CHPLAN=$(CONFIG_RTW_CHPLAN)
 endif
@@ -1257,7 +1331,7 @@ EXTRA_CFLAGS += -DCONFIG_RTW_EDCCA_MODE_SEL=2
 else ifeq ($(CONFIG_RTW_EDCCA_MODE_SEL), CBP)
 EXTRA_CFLAGS += -DCONFIG_RTW_EDCCA_MODE_SEL=3
 else ifeq ($(CONFIG_RTW_EDCCA_MODE_SEL), AUTO)
-EXTRA_CFLAGS += -DCONFIG_RTW_EDCCA_MODE_SEL=0xFF
+EXTRA_CFLAGS += -DCONFIG_RTW_EDCCA_MODE_SEL=255
 endif
 
 ifeq ($(CONFIG_RTW_ADAPTIVITY_EN), disable)
@@ -1316,14 +1390,23 @@ EXTRA_CFLAGS += -DCONFIG_RTW_SDIO_PM_KEEP_POWER
 endif
 endif
 
+ifeq ($(CONFIG_BCN_CNT_CONFIRM_HDL), y)
+EXTRA_CFLAGS += -DCONFIG_BCN_CNT_CONFIRM_HDL
+EXTRA_CFLAGS += -DRTW_BCN_NEW_MAX_CNT=$(CONFIG_BCN_NEW_MAX_CNT)
+endif
+
 ifeq ($(CONFIG_LAYER2_ROAMING), y)
 EXTRA_CFLAGS += -DCONFIG_LAYER2_ROAMING -DCONFIG_ROAMING_FLAG=$(CONFIG_ROAMING_FLAG)
+EXTRA_CFLAGS += -DCONFIG_ROAM_SCAN_ORDER=$(CONFIG_ROAM_SCAN_ORDER)
 endif
 
 ifeq ($(CONFIG_PNO_SUPPORT), y)
 EXTRA_CFLAGS += -DCONFIG_PNO_SUPPORT
 ifeq ($(CONFIG_PNO_SET_DEBUG), y)
 EXTRA_CFLAGS += -DCONFIG_PNO_SET_DEBUG
+endif
+ifeq ($(CONFIG_PNO_DRV_SCHED_SCAN), y)
+EXTRA_CFLAGS += -DCONFIG_PNO_DRV_SCHED_SCAN
 endif
 endif
 
@@ -1340,6 +1423,9 @@ ifeq ($(CONFIG_HIGH_ACTIVE_DEV2HST), y)
 EXTRA_CFLAGS += -DHIGH_ACTIVE_DEV2HST=1
 else
 EXTRA_CFLAGS += -DHIGH_ACTIVE_DEV2HST=0
+endif
+ifneq ($(CONFIG_WAKEUP_GPIO_DFT_LVL_POLICY), )
+EXTRA_CFLAGS += -DCONFIG_WAKEUP_GPIO_DFT_LVL_POLICY=$(CONFIG_WAKEUP_GPIO_DFT_LVL_POLICY)
 endif
 endif
 
@@ -1358,6 +1444,7 @@ ifeq ($(CONFIG_SDIO_HCI), y)
 EXTRA_CFLAGS += -DCONFIG_RTW_SDIO_PM_KEEP_POWER
 endif
 endif
+EXTRA_CFLAGS += -DCONFIG_RTW_SDIO_RELEASE_IRQ=$(CONFIG_RTW_SDIO_RELEASE_IRQ)
 
 ifeq ($(CONFIG_REDUCE_TX_CPU_LOADING), y)
 EXTRA_CFLAGS += -DCONFIG_REDUCE_TX_CPU_LOADING
@@ -1396,6 +1483,7 @@ endif
 
 ifeq ($(CONFIG_RTW_IPCAM_APPLICATION), y)
 EXTRA_CFLAGS += -DCONFIG_RTW_IPCAM_APPLICATION
+#EXTRA_CFLAGS += -DCONFIG_RTW_CUSTOMIZE_BEEDCA=0x0000431C
 ifeq ($(CONFIG_WIFI_MONITOR), n)
 EXTRA_CFLAGS += -DCONFIG_WIFI_MONITOR
 endif
@@ -1437,6 +1525,10 @@ ifeq ($(CONFIG_PROC_DEBUG), y)
 EXTRA_CFLAGS += -DCONFIG_PROC_DEBUG
 endif
 
+ifeq ($(CONFIG_SELF_DIAG_INFO), y)
+EXTRA_CFLAGS += -DCONFIG_SELF_DIAG_INFO
+endif
+
 ifeq ($(CONFIG_RTW_UP_MAPPING_RULE), dscp)
 EXTRA_CFLAGS += -DCONFIG_RTW_UP_MAPPING_RULE=1
 else
@@ -1472,7 +1564,6 @@ endif
 ifeq ($(CONFIG_PLATFORM_I386_PC), y)
 EXTRA_CFLAGS += -DCONFIG_LITTLE_ENDIAN -DCONFIG_USB_INBAND
 EXTRA_CFLAGS += -DCONFIG_IOCTL_CFG80211 -DRTW_USE_CFG80211_STA_EVENT
-EXTRA_CFLAGS += -DCONFIG_PLATFORM_I386_PC
 
 SUBARCH := $(shell uname -m | sed -e s/i.86/i386/)
 ARCH ?= $(SUBARCH)
@@ -1922,6 +2013,7 @@ _PLATFORM_FILES += platform/platform_ARM_SUNxI_sdio.o
 endif
 
 ifeq ($(shell test $(CONFIG_RTW_ANDROID) -ge 11; echo $$?), 0)
+ifeq ($(CONFIG_GKI_BAZEL), n)
 # GKI build for Allwinner A527
 ARCH ?= arm64
 KSRC ?= $(KERNEL_SRC)
@@ -1933,6 +2025,7 @@ CROSS_COMPILE=/home/android_sdk/Allwinner/a10/android-jb42/lichee-jb42/buildroot
 KVER  := 3.0.8
 #KSRC:= ../lichee/linux-3.0/
 KSRC=/home/android_sdk/Allwinner/a10/android-jb42/lichee-jb42/linux-3.0
+endif
 endif
 
 endif
@@ -2315,6 +2408,7 @@ ifeq ($(CONFIG_USB_HCI), y)
 EXTRA_CFLAGS += -DCONFIG_USE_USB_BUFFER_ALLOC_TX
 endif
 
+ifeq ($(CONFIG_GKI_BAZEL), n)
 ARCH := arm64
 
 # ==== Cross compile setting for Android 4.4 SDK =====
@@ -2324,6 +2418,7 @@ ARCH := arm64
 #KSRC := $(LINUX_KERNEL_PATH)
 CROSS_COMPILE := /home/android_sdk/DHC/trunk-6.0.0_r1-QA160627/phoenix/toolchain/asdk64-4.9.4-a53-EL-3.10-g2.19-a64nt-160307/bin/asdk64-linux-
 KSRC := /home/android_sdk/DHC/trunk-6.0.0_r1-QA160627/linux-kernel
+endif
 endif
 
 ifeq ($(CONFIG_PLATFORM_RTK390X), y)
@@ -2459,6 +2554,14 @@ ifeq ($(CONFIG_USB_HCI), y)
 EXTRA_CFLAGS += -DCONFIG_USE_USB_BUFFER_ALLOC_TX -DCONFIG_FIX_NR_BULKIN_BUFFER
 endif
 endif
+
+KER_MAJOR_6 := $(shell echo `MAKEFLAGS= $(MAKE) -s -C $(KSRC) kernelversion 2>/dev/null | cut -d. -f1` \>= 6 | bc -l)
+KER_MINOR_13 := $(shell echo `MAKEFLAGS= $(MAKE) -s -C $(KSRC) kernelversion 2>/dev/null | cut -d. -f2` \>= 13 | bc -l)
+ifeq ($(KER_MAJOR_6), 1)
+ifeq ($(KER_MINOR_13), 1)
+export KBUILD_ABS_SRCTREE := 1
+endif
+endif
 ########### CUSTOMER ################################
 ifeq ($(CONFIG_CUSTOMER_HUAWEI_GENERAL), y)
 CONFIG_CUSTOMER_HUAWEI = y
@@ -2549,6 +2652,7 @@ rtk_core :=	core/rtw_cmd.o \
 		core/rtw_security.o \
 		core/rtw_debug.o \
 		core/rtw_io.o \
+		core/rtw_io_records.o \
 		core/rtw_ioctl_query.o \
 		core/rtw_ioctl_set.o \
 		core/rtw_ieee80211.o \
@@ -2559,15 +2663,19 @@ rtk_core :=	core/rtw_cmd.o \
 		core/rtw_vht.o \
 		core/rtw_pwrctrl.o \
 		core/rtw_rf.o \
+		core/rtw_ch_utils.o \
 		core/rtw_chplan.o \
-		core/rtw_regdb_$(CONFIG_RTW_REGDB).o \
+		core/regdb/rtw_regdb_$(CONFIG_RTW_REGDB).o \
 		core/rtw_chset.o \
+		core/rtw_opc_utils.o \
+		core/rtw_opc_pref.o \
 		core/rtw_dfs.o \
 		core/rtw_txpwr.o \
 		core/monitor/rtw_radiotap.o \
 		core/rtw_recv.o \
 		core/rtw_sta_mgt.o \
 		core/rtw_ap.o \
+		core/rtw_csa.o \
 		core/wds/rtw_wds.o \
 		core/mesh/rtw_mesh.o \
 		core/mesh/rtw_mesh_pathtbl.o \
@@ -2632,23 +2740,13 @@ endif
 
 obj-$(CONFIG_RTL8822CU) := $(MODULE_NAME).o
 
-############# MEMORY MANAGMENT #############
-ifneq ($(CONFIG_RTKM), n)
-_MEMM_FILES = core/rtw_prealloc.o
-ifeq ($(CONFIG_RTKM), y)
-EXTRA_CFLAGS += -DCONFIG_RTKM -DCONFIG_RTKM_BUILT_IN
-EXTRA_CFLAGS += -DCONFIG_PREALLOC_RX_SKB_BUFFER
-$(MODULE_NAME)-y += $(_MEMM_FILES)
-else ifeq ($(CONFIG_RTKM), m)
-RTKM_MODULE = rtkm
-EXTRA_CFLAGS += -DCONFIG_RTKM -DCONFIG_RTKM_STANDALONE
-EXTRA_CFLAGS += -DCONFIG_PREALLOC_RX_SKB_BUFFER
-_MEMM_FILES += core/rtw_mem.o
-_MEMM_FILES += os_dep/osdep_service.o
-$(RTKM_MODULE)-y += $(_MEMM_FILES)
-obj-$(CONFIG_RTL8822CU) += $(RTKM_MODULE).o
-endif
-endif
+# For Android GKI
+generate_build_bazel:
+	@echo "Listing all variables..." > makefile_var
+	@$(foreach var,$(.VARIABLES), \
+		$(if $(filter-out environment% default automatic, $(origin $(var))), \
+			echo $(var) = $($(var)) >> makefile_var;))
+	@python3 gen_build_bazel.py
 
 else
 
@@ -2736,6 +2834,7 @@ endif
 
 
 ############ ANDROID COMMON KERNEL ############
+ifeq ($(CONFIG_GKI_BAZEL), n)
 # Convert to absolute path
 ifneq ($(srctree),)
 _EXTRA_CFLAGS :=
@@ -2751,4 +2850,5 @@ $(foreach flag,$(subst -I,,$(_INC_CFLAGS)),\
  $(shell if test -d $(srctree)/$(flag); then echo -I$$(cd $(srctree)/$(flag) && pwd); else echo -I$(flag); fi)\
 )
 EXTRA_CFLAGS := $(_EXTRA_CFLAGS) $(_INC_CFLAGS)
+endif
 endif

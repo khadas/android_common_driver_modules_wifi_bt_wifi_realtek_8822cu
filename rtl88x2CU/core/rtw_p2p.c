@@ -3074,7 +3074,7 @@ void find_phase_handler(_adapter	*padapter)
 	parm = (struct sitesurvey_parm *)rtw_zmalloc(sizeof(struct sitesurvey_parm));
 	if (!parm)
 		return;
-	rtw_init_sitesurvey_parm(padapter, parm);
+	rtw_init_sitesurvey_parm(parm);
 	_rtw_memcpy(&(parm->ssid[0].Ssid), pwdinfo->p2p_wildcard_ssid, P2P_WILDCARD_SSID_LEN);
 	parm->ssid[0].SsidLength = P2P_WILDCARD_SSID_LEN;
 	parm->ssid_num = 1;
@@ -3246,13 +3246,6 @@ static bool rtw_chk_p2pie_ch_list_with_buddy(_adapter *padapter, const u8 *frame
 	u8 *ies, *p2p_ie;
 	u32 ies_len, p2p_ielen;
 	u8 union_ch = rtw_mi_get_union_chan(padapter);
-
-#ifdef CONFIG_MCC_MODE
-	if (MCC_EN(padapter)) {
-		fit = _TRUE;
-		return fit;
-	}
-#endif /* CONFIG_MCC_MODE */
 
 	ies = (u8 *)(frame_body + _PUBLIC_ACTION_IE_OFFSET_);
 	ies_len = len - _PUBLIC_ACTION_IE_OFFSET_;
@@ -4020,6 +4013,37 @@ int rtw_p2p_check_frames(_adapter *padapter, const u8 *buf, u32 len, u8 tx)
 	rtw_mfree(ch_list_buf, 128);
 	return is_p2p_frame;
 }
+
+int rtw_p2p_check_frames_realloc_buf(_adapter *padapter, const u8 **pbuf, u8 category, u32 len, u8 tx)
+{
+	const u8 *buf;
+	u8 *dump_buf = NULL;
+	int ret = -1;
+
+	if (!pbuf)
+		return ret;
+
+	buf = *pbuf;
+	if (buf && category == RTW_WLAN_CATEGORY_PUBLIC) {
+		/* Reallocate buf only if category is public action frame
+		   due to buf content will only be modified by
+		   rtw_p2p_check_frames when the category is public action */
+		dump_buf = (u8 *)rtw_malloc(len);
+		if (dump_buf != NULL) {
+			_rtw_memcpy(dump_buf, (void *)buf, len);
+			*pbuf = dump_buf;
+		}
+	}
+
+	ret = rtw_p2p_check_frames(padapter, *pbuf, len, tx);
+
+	if ((ret < 0) && (dump_buf != NULL)) {
+		rtw_mfree((u8 *)dump_buf, len);
+		*pbuf = buf;
+	}
+
+	return ret;
+}
 #endif /* CONFIG_IOCTL_CFG80211	 */
 
 s32 p2p_protocol_wk_hdl(_adapter *padapter, int intCmdType, u8 *buf)
@@ -4254,8 +4278,6 @@ void p2p_ps_wk_hdl(_adapter *padapter, u8 p2p_ps_state)
 			return;
 		}
 		if (pwdinfo->p2p_ps_mode > P2P_PS_NONE) {
-/*	do not need thise warning message due to FW already handle this case*/
-#if 0
 #ifdef CONFIG_MCC_MODE
 			if (MCC_EN(padapter)) {
 				if (rtw_hal_check_mcc_status(padapter, MCC_STATUS_DOING_MCC)) {
@@ -4265,7 +4287,6 @@ void p2p_ps_wk_hdl(_adapter *padapter, u8 p2p_ps_state)
 
 			}
 #endif /* CONFIG_MCC_MODE */
-#endif
 			pwdinfo->p2p_ps_state = p2p_ps_state;
 
 #ifdef CONFIG_LPS

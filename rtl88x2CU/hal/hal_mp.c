@@ -441,8 +441,16 @@ mpt_SetTxPower(
 		EndPath = RF_PATH_D;
 		tx_nss = 4;
 	} else if (IS_HARDWARE_TYPE_8188F(pAdapter) || IS_HARDWARE_TYPE_8188GTV(pAdapter)
-		|| IS_HARDWARE_TYPE_8723D(pAdapter) || IS_HARDWARE_TYPE_8821C(pAdapter) || IS_HARDWARE_TYPE_8723F(pAdapter)) {
+		|| IS_HARDWARE_TYPE_8723D(pAdapter) || IS_HARDWARE_TYPE_8723F(pAdapter)) {
 		EndPath = RF_PATH_A;
+		tx_nss = 1;
+	} else if (IS_HARDWARE_TYPE_8821C(pAdapter)) {
+		u8 bMain = MP_PHY_QueryRFPathSwitch(pAdapter);
+		if (bMain == 1)
+			StartPath = RF_PATH_A;
+		else
+			StartPath = RF_PATH_B;
+		RTW_INFO("%s(), %s !!\n", __func__, (bMain ? " mode = 1 RF_PATH_A" : "mode = 0 RF_PATH_B"));
 		tx_nss = 1;
 	}
 
@@ -942,7 +950,7 @@ mpt_SetSingleTone_8814A(
 
 		if (bEnPMacTx == FALSE) {
 			hal_mpt_SetContinuousTx(pAdapter, _TRUE);
-			issue_nulldata(pAdapter, NULL, 1, 3, PS_ANNC_DRV_RETRY_INT_MS);
+			issue_nulldata(pAdapter, NULL, 1, 3, 500);
 		}
 
 		phy_set_bb_reg(pAdapter, rCCAonSec_Jaguar, BIT1, 0x1); /*/ Disable CCA*/
@@ -2425,6 +2433,13 @@ u8 mpt_ProSetPMacTx(PADAPTER	Adapter)
 	PRINT_DATA("Src Address", Adapter->mac_addr, ETH_ALEN);
 	PRINT_DATA("Dest Address", PMacTxInfo.MacAddress, ETH_ALEN);
 #endif
+	if (IS_HARDWARE_TYPE_8822E(Adapter)) {
+		if (pmppriv->blim_pkt_intvl && pmppriv->pktInterval < 2000) {
+			pmppriv->pktInterval = 2000;
+			RTW_INFO("limited interval = %d\n", pmppriv->pktInterval);
+		}
+	}
+
 	if (pmppriv->pktInterval != 0)
 		PMacTxInfo.PacketPeriod = pmppriv->pktInterval;
 

@@ -6006,9 +6006,10 @@ s8 phy_get_txpwr_regd_lmt(_adapter *adapter, struct hal_spec_t *hal_spec, u8 cch
 #endif
 
 exit:
-	if (total_mbm != UNSPECIFIED_MBM)
-		lmt = (total_mbm - mb_of_ntx(ntx_idx + 1) - rfctl->antenna_gain) * hal_spec->txgi_pdbm / MBM_PDBM;
-	else
+	if (total_mbm != UNSPECIFIED_MBM) {
+		lmt = txpwr_mbm_to_txgi_s8_with_max(total_mbm - mb_of_ntx(ntx_idx + 1) - rfctl->antenna_gain
+			, hal_spec->txgi_max, hal_spec->txgi_pdbm);
+	} else
 		lmt = hal_spec->txgi_max;
 
 	return lmt;
@@ -6055,9 +6056,10 @@ s8 phy_get_txpwr_user_target(_adapter *adapter, struct hal_spec_t *hal_spec, u8 
 #ifdef CONFIG_IOCTL_CFG80211
 	total_mbm = rtw_cfg80211_dev_get_total_txpwr_target_mbm(adapter_to_dvobj(adapter));
 #endif
-	if (total_mbm != UNSPECIFIED_MBM)
-		target = (total_mbm - mb_of_ntx(ntx_idx + 1) - rfctl->antenna_gain) * hal_spec->txgi_pdbm / MBM_PDBM;
-	else
+	if (total_mbm != UNSPECIFIED_MBM) {
+		target = txpwr_mbm_to_txgi_s8_with_max(total_mbm - mb_of_ntx(ntx_idx + 1) - rfctl->antenna_gain
+			, hal_spec->txgi_max, hal_spec->txgi_pdbm);
+	} else
 		target = hal_spec->txgi_max;
 
 	return target;
@@ -6076,9 +6078,10 @@ s8 phy_get_txpwr_user_lmt(_adapter *adapter, struct hal_spec_t *hal_spec, u8 ntx
 #ifdef CONFIG_IOCTL_CFG80211
 	total_mbm = rtw_cfg80211_dev_get_total_txpwr_lmt_mbm(adapter_to_dvobj(adapter));
 #endif
-	if (total_mbm != UNSPECIFIED_MBM)
-		lmt = (total_mbm - mb_of_ntx(ntx_idx + 1) - rfctl->antenna_gain) * hal_spec->txgi_pdbm / MBM_PDBM;
-	else
+	if (total_mbm != UNSPECIFIED_MBM) {
+		lmt = txpwr_mbm_to_txgi_s8_with_max(total_mbm - mb_of_ntx(ntx_idx + 1) - rfctl->antenna_gain
+			, hal_spec->txgi_max, hal_spec->txgi_pdbm);
+	} else
 		lmt = hal_spec->txgi_max;
 
 	return lmt;
@@ -6266,8 +6269,8 @@ u8 hal_com_get_txpwr_idx(_adapter *adapter, enum rf_path rfpath
 	PHAL_DATA_TYPE hal = GET_HAL_DATA(adapter);
 	struct hal_spec_t *hal_spec = GET_HAL_SPEC(adapter);
 	s16 power_idx = 0;
-	s8 base = 0;
-	s8 rate_target, rate_amends;
+	s16 base = 0;
+	s16 rate_target, rate_amends;
 	u8 ntx_idx = phy_get_current_tx_num(adapter, rate);
 
 	/* target */

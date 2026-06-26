@@ -470,8 +470,8 @@ void Init_ODM_ComInfo(_adapter *adapter)
 	halrf_cmn_info_init(pDM_Odm, HALRF_CMNINFO_PWT_TYPE, 0);
 	halrf_cmn_info_init(pDM_Odm, HALRF_CMNINFO_MP_POWER_TRACKING_TYPE, pHalData->txpwr_pg_mode);
 
-	if (rtw_cfg_adaptivity_needed(adapter) == _TRUE)
-		rtw_cfg_adaptivity_config_msg(RTW_DBGDUMP, adapter);
+	rtw_odm_adaptivity_ver_msg(RTW_DBGDUMP, adapter);
+	rtw_cfg_adaptivity_config_msg(RTW_DBGDUMP, adapter);
 
 #ifdef CONFIG_IQK_PA_OFF
 	odm_cmn_info_init(pDM_Odm, ODM_CMNINFO_IQKPAOFF, 1);
@@ -1093,6 +1093,8 @@ void GetHalODMVar(
 #endif
 	case HAL_ODM_INITIAL_GAIN:
 		*((u8 *)pValue1) = rtw_phydm_get_cur_igi(Adapter);
+		if (pValue2)
+			*((bool *)pValue2) = podmpriv->is_pause_dig;
 		break;
 	default:
 		break;
@@ -1302,12 +1304,13 @@ void dump_sta_traffic(void *sel, _adapter *adapter, struct sta_info *psta)
 	/*struct ra_sta_info *ra_info;*/
 	u8 curr_sgi = _FALSE;
 	u32 tx_tp_mbips, rx_tp_mbips, bi_tp_mbips;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	if (!psta)
 		return;
 	RTW_PRINT_SEL(sel, "\n");
-	RTW_PRINT_SEL(sel, "====== mac_id : %d [" MAC_FMT "] ======\n",
-		psta->cmn.mac_id, MAC_ARG(psta->cmn.mac_addr));
+	RTW_PRINT_SEL(sel, "====== mac_id : %d [%s] ======\n",
+		psta->cmn.mac_id, get_macaddr_str(mac_addr_str, sel, psta->cmn.mac_addr));
 
 	if (is_client_associated_to_ap(psta->padapter))
 		RTW_PRINT_SEL(sel, "BCN counts : %d (per-%d second), DTIM Period:%d\n",
@@ -1391,14 +1394,15 @@ void dump_sta_info(void *sel, struct sta_info *psta)
 	struct ra_sta_info *ra_info;
 	u8 curr_tx_sgi = _FALSE;
 	u8 curr_tx_rate = 0;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	if (!psta)
 		return;
 
 	ra_info = &psta->cmn.ra_info;
 
-	RTW_PRINT_SEL(sel, "============ STA [" MAC_FMT "]  ===================\n",
-		MAC_ARG(psta->cmn.mac_addr));
+	RTW_PRINT_SEL(sel, "============ STA [%s]  ===================\n",
+		get_macaddr_str(mac_addr_str, sel, psta->cmn.mac_addr));
 	RTW_PRINT_SEL(sel, "mac_id : %d\n", psta->cmn.mac_id);
 	RTW_PRINT_SEL(sel, "wireless_mode : 0x%02x\n", psta->wireless_mode);
 	RTW_PRINT_SEL(sel, "mimo_type : %d\n", psta->cmn.mimo_type);
@@ -1581,8 +1585,11 @@ static u8 rtw_phydm_config_trx_path(_adapter *adapter)
 	enum bb_path txpath = hal_data->txpath;
 	enum bb_path rxpath = hal_data->rxpath;
 	enum bb_path txpath_1ss = hal_data->txpath_nss[0];
-
+#ifdef CONFIG_8822CE_1T1R_SHARE_ANT_CHANGE_PATH_B
+	if (phydm_api_trx_mode(adapter_to_phydm(adapter), BB_PATH_B, BB_PATH_B, BB_PATH_B) == FALSE) {
+#else
 	if (phydm_api_trx_mode(adapter_to_phydm(adapter), txpath, rxpath, txpath_1ss) == FALSE) {
+#endif
 		RTW_ERR("%s txpath=0x%x, rxpath=0x%x, txpath_1ss=0x%x fail\n", __func__
 			, txpath, rxpath, txpath_1ss);
 		rtw_warn_on(1);
@@ -1893,12 +1900,14 @@ void rtw_phydm_update_ap_vendor_ie(_adapter *adapter)
 {
 	u8 i;
 	_adapter *iface;
-	struct mlme_ext_priv	*pmlmeext ;
-	struct mlme_ext_info	*pmlmeinfo ;
+	struct mlme_ext_priv *pmlmeext ;
+	struct mlme_ext_info *pmlmeinfo ;
 	struct dm_struct *phydm = adapter_to_phydm(adapter);
 	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
 	bool HUAWEI_HWID = FALSE;
 	bool ATHEROS_HWID = FALSE;
+	bool BROADCOM_HWID = FALSE;
+	bool RALINK_HWID = FALSE;
 
 	for (i = 0; i < dvobj->iface_nums; i++){
 		iface = dvobj->padapters[i];
@@ -1909,14 +1918,24 @@ void rtw_phydm_update_ap_vendor_ie(_adapter *adapter)
 				HUAWEI_HWID = TRUE;
 				ATHEROS_HWID = TRUE;
 				goto exit;
+			} else if (pmlmeinfo->assoc_AP_vendor == HT_IOT_PEER_BROADCOM) {
+				BROADCOM_HWID = TRUE;
+				goto exit;
+			} else if (pmlmeinfo->assoc_AP_vendor == HT_IOT_PEER_RALINK) {
+				RALINK_HWID = TRUE;
+				goto exit;
 			}
 		}
 	}
 
 exit:
 	RTW_INFO("%s ODM_CMNINFO_HUAWEI_HWID:%d ATHEROS_HWID:%d\n", __func__, HUAWEI_HWID, ATHEROS_HWID);
+	RTW_INFO("%s ODM_CMNINFO_BROADCOM_HWID:%d ODM_CMNINFO_RALINK_HWID:%d\n",
+		__func__, BROADCOM_HWID, RALINK_HWID);
 	odm_cmn_info_update(phydm, ODM_CMNINFO_HUAWEI_HWID, HUAWEI_HWID);
 	odm_cmn_info_update(phydm, ODM_CMNINFO_ATHEROS_HWID, ATHEROS_HWID);
+	odm_cmn_info_update(phydm, ODM_CMNINFO_BROADCOM_HWID, BROADCOM_HWID);
+	odm_cmn_info_update(phydm, ODM_CMNINFO_RALINK_HWID, RALINK_HWID);
 }
 
 void rtw_phydm_watchdog(_adapter *adapter, bool in_lps)
@@ -1999,4 +2018,20 @@ void rtw_phydm_watchdog(_adapter *adapter, bool in_lps)
 	return;
 }
 
+/*
+ * Description:
+ *	Get suitable IGI according to input RSSI value
+ * Parameters:
+ *	rssi:RSSI value(dbm)
+ * Parameters:
+ *	offset: decide by driver
+ * Return:
+ *	IGI value
+ */
+u8 rtw_phydm_get_igi_by_rssi(PADAPTER adapter, s32 rssi, s8 offset)
+{
+	struct dm_struct *phydm = adapter_to_phydm(adapter);
+
+	return phydm_get_igi_for_target_pin_scan(phydm, translate_dbm_to_percentage(rssi) + offset);
+}
 

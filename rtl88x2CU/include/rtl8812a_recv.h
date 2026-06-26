@@ -19,11 +19,10 @@
 
 	#ifndef MAX_RECVBUF_SZ
 		#ifndef CONFIG_MINIMAL_MEMORY_USAGE
-			#ifdef CONFIG_PLATFORM_I386_PC
-				#define MAX_RECVBUF_SZ (32768)  /*32k*/
+			#ifdef CONFIG_PREALLOC_RX_SKB_BUFFER
+				#define MAX_RECVBUF_SZ (rtw_rtkm_get_buff_size()) /*depend rtkm*/
 			#else
-				/* Avoid the Synopsys USB host receive buffer size limit */
-				#define MAX_RECVBUF_SZ (20480) /* 20k */
+				#define MAX_RECVBUF_SZ (32768)  /*32k*/
 			#endif
 			/* #define MAX_RECVBUF_SZ (24576) */ /* 24k */
 			/* #define MAX_RECVBUF_SZ (20480) */ /* 20K */

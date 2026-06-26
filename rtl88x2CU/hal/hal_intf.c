@@ -134,11 +134,8 @@ void rtw_hal_def_value_init(_adapter *padapter)
 
 		GET_HAL_DATA(padapter)->rx_tsf_addr_filter_config = 0;
 	}
-	#ifdef CONFIG_NARROWBAND_SUPPORTING
-	if ((padapter->registrypriv.rtw_nb_config == RTW_NB_CONFIG_WIDTH_10)
-                || (padapter->registrypriv.rtw_nb_config == RTW_NB_CONFIG_WIDTH_5))
-                GET_HAL_DATA(padapter)->dis_turboedca = 1;
-	#endif /* CONFIG_NARROWBAND_SUPPORTING */
+	if (adapter_to_regsty(padapter)->adaptivity_idle_probability)
+		GET_HAL_DATA(padapter)->dis_turboedca = 1;
 }
 
 u8 rtw_hal_data_init(_adapter *padapter)
@@ -294,11 +291,9 @@ void _dump_rf_path(void *sel, _adapter *adapter)
 	PHAL_DATA_TYPE hal_data = GET_HAL_DATA(adapter);
 	struct hal_spec_t *hal_spec = GET_HAL_SPEC(adapter);
 	struct registry_priv *regsty = adapter_to_regsty(adapter);
-	u8 rf_type = 0;
 
-	rf_type = rtw_chip_rftype_to_hal_rftype(adapter, 0);
-	RTW_PRINT_SEL(sel, "[RF_PATH] ver_id.RF_TYPE:%s\n",
-		      rf_type_to_rfpath_str(rf_type));
+	RTW_PRINT_SEL(sel, "[RF_PATH] ver_id.RF_TYPE:%s\n"
+		, rf_type_to_rfpath_str(rtw_chip_rftype_to_hal_rftype(adapter, 0)));
 	RTW_PRINT_SEL(sel, "[RF_PATH] HALSPEC's rf_reg_trx_path_bmp:0x%02x, rf_reg_path_avail_num:%u, max_tx_cnt:%u\n"
 		, hal_spec->rf_reg_trx_path_bmp, hal_spec->rf_reg_path_avail_num, hal_spec->max_tx_cnt);
 	RTW_PRINT_SEL(sel, "[RF_PATH] PG's trx_path_bmp:0x%02x, max_tx_cnt:%u\n"
@@ -620,13 +615,6 @@ uint	 rtw_hal_init(_adapter *padapter)
 	PHAL_DATA_TYPE pHalData = GET_HAL_DATA(padapter);
 	int i;
 
-#ifdef CONFIG_HAL_PREINIT
-	if (rtw_get_hal_pre_inited(padapter) == _TRUE) {
-		rtw_set_hal_pre_inited(padapter, _FALSE);
-		return status;
-	}
-#endif
-
 	halrf_set_rfsupportability(adapter_to_phydm(padapter));
 
 	status = padapter->hal_func.hal_init(padapter);
@@ -701,12 +689,6 @@ uint rtw_hal_deinit(_adapter *padapter)
 	if (status == _SUCCESS) {
 		rtw_led_control(padapter, LED_CTL_POWER_OFF);
 		rtw_set_hw_init_completed(padapter, _FALSE);
-#ifdef CONFIG_HAL_PREINIT
-		if (rtw_get_hal_pre_inited(padapter) == _TRUE) {
-			RTW_INFO("rtw_hal_deinit with hal_pre_inited\n");
-			rtw_set_hal_pre_inited(padapter, _FALSE);
-		}
-#endif
 	} else
 		RTW_INFO("\n rtw_hal_deinit: hal_init fail\n");
 
@@ -1194,6 +1176,10 @@ void	rtw_hal_dm_watchdog(_adapter *padapter)
 	rtw_edcca_hal_update(adapter_to_dvobj(padapter));
 #endif
 	padapter->hal_func.hal_dm_watchdog(padapter);
+
+#ifdef CONFIG_TSF_SYNC_DRV_TRIGGER
+	correct_TSF(padapter, MLME_ACTION_NONE);
+#endif
 }
 
 #ifdef CONFIG_LPS_LCLK_WD_TIMER
@@ -1444,6 +1430,11 @@ s32 c2h_handler(_adapter *adapter, u8 id, u8 seq, u8 plen, u8 *payload)
 		c2h_txpwr_idx_offload_done(adapter, payload, plen);
 		break;
 #endif
+#ifdef CONFIG_BCN_CNT
+	case C2H_TXBCN_TSF:
+		c2h_txbcn_tsf_hdl(adapter, payload, plen);
+		break;
+#endif
 	case C2H_EXTEND:
 		sub_id = payload[0];
 		/* no handle, goto default */
@@ -1489,6 +1480,9 @@ s32 rtw_hal_c2h_id_handle_directly(_adapter *adapter, u8 id, u8 seq, u8 plen, u8
 	case C2H_TX_PAUSE_RPT:
 	case C2H_AP_REQ_TXRPT:
 	case C2H_SPC_STAT:
+#ifdef CONFIG_BCN_CNT
+	case C2H_TXBCN_TSF:
+#endif
 	case C2H_SET_TXPWR_FINISH:
 		return _TRUE;
 	default:
@@ -2017,6 +2011,11 @@ void rtw_hal_fw_correct_bcn(_adapter *padapter)
 		padapter->hal_func.fw_correct_bcn(padapter);
 }
 #endif
+
+bool rtw_txpwr_hal_is_txpwr_limit_needed(struct dvobj_priv *dvobj)
+{
+	return phy_is_tx_power_limit_needed(dvobj_get_primary_adapter(dvobj));
+}
 
 bool rtw_txpwr_hal_get_pwr_lmt_en(struct dvobj_priv *dvobj)
 {

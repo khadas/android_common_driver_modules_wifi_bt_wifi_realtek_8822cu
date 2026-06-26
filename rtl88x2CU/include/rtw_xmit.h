@@ -142,6 +142,12 @@
 	#endif
 #endif
 
+#ifdef RTW_FORCE_CTS_TO_SELF_UNDER_LOW_RSSI
+#ifndef LOW_RSSI_THRESHOLD
+#define LOW_RSSI_THRESHOLD 18
+#endif
+#endif
+
 #define WEP_IV(pattrib_iv, dot11txpn, keyidx)\
 	do {\
 		dot11txpn.val = (dot11txpn.val == 0xffffff) ? 0 : (dot11txpn.val + 1);\
@@ -608,6 +614,9 @@ struct xmit_buf {
 
 	sint last[8];
 
+#ifdef CONFIG_RTW_IO_RECORDS
+	struct rtw_io_record *record;
+#endif
 #endif
 
 #if defined(CONFIG_SDIO_HCI) || defined(CONFIG_GSPI_HCI)
@@ -1091,6 +1100,9 @@ void rtw_set_xmit_block(_adapter *padapter, enum XMIT_BLOCK_REASON reason);
 void rtw_clr_xmit_block(_adapter *padapter, enum XMIT_BLOCK_REASON reason);
 bool rtw_is_xmit_blocked(_adapter *padapter);
 void rtw_hci_flush(_adapter *padapter);
+#ifdef CONFIG_LAYER2_ROAMING
+void dequeuq_roam_pkt(_adapter *padapter, bool drop);
+#endif
 
 /* include after declaring struct xmit_buf, in order to avoid warning */
 #include <xmit_osdep.h>

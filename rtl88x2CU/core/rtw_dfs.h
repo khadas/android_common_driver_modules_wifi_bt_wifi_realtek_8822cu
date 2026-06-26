@@ -22,6 +22,11 @@
 #define RTW_CAC_STOPPED 0 /* used by cac_start_time, cac_end_time time stamps */
 #define RTW_NON_OCP_STOPPED 0 /* used by non_ocp_end_time time stamps */
 
+#define RTW_CHSEL_BAND_ALL		0
+#define RTW_CHSEL_BAND_SAME_ONLY	1
+#define RTW_CHSEL_BAND_SAME_FIRST	2
+#define RTW_CHSEL_BAND_NUM		3
+
 bool rtw_chset_is_dfs_range(const struct rtw_chset *chset, u32 hi, u32 lo);
 RTW_FUNC_2G_5G_ONLY bool rtw_chset_is_dfs_ch(const struct rtw_chset *chset, u8 ch);
 RTW_FUNC_2G_5G_ONLY bool rtw_chset_is_dfs_chbw(const struct rtw_chset *chset, u8 ch, u8 bw, u8 offset);
@@ -39,7 +44,6 @@ enum phl_band_idx;
 #define CH_IS_NON_OCP(rt_ch_info) (!CH_IS_NON_OCP_STOPPED(rt_ch_info) && rtw_time_after((rt_ch_info)->non_ocp_end_time, rtw_get_current_time()))
 
 bool rtw_rfctl_overlap_radar_detect_ch(struct rf_ctl_t *rfctl, enum band_type band, u8 ch, u8 bw, u8 offset);
-bool rtw_rfctl_hwband_is_tx_blocked_by_ch_waiting(struct rf_ctl_t *rfctl, enum phl_band_idx hwband);
 bool adapter_is_tx_blocked_by_ch_waiting(_adapter *adapter);
 bool alink_is_tx_blocked_by_ch_waiting(struct _ADAPTER_LINK *alink);
 
@@ -66,7 +70,6 @@ void rtw_indicate_cac_state_on_bss_stop(_adapter *adapter);
 
 #else
 #define CH_IS_NON_OCP(rt_ch_info) 0
-#define rtw_rfctl_hwband_is_tx_blocked_by_ch_waiting(rfctl, hwband) false
 #define adapter_is_tx_blocked_by_ch_waiting(adapter) false
 #define alink_is_tx_blocked_by_ch_waiting(alink) false
 
@@ -77,18 +80,37 @@ RTW_FUNC_2G_5G_ONLY static inline bool rtw_chset_is_ch_non_ocp(const struct rtw_
 #endif /* CONFIG_DFS_MASTER */
 
 #if CONFIG_DFS && CONFIG_IEEE80211_BAND_5GHZ
-void rtw_dfs_rd_en_dec_on_mlme_act(_adapter *adapter, struct _ADAPTER_LINK *alink, u8 mlme_act, u8 excl_ifbmp);
+void rtw_dfs_rd_en_dec_on_mlme_act(struct _ADAPTER_LINK *alink, u8 mlme_act, u8 excl_ifbmp);
 void dump_radar_detect_status(void *sel, struct rf_ctl_t *rfctl, const char *title);
 #endif
 
-bool rtw_rfctl_choose_bchbw(struct rf_ctl_t *rfctl
-	, enum band_type sel_band, u8 sel_ch, u8 max_bw, enum chan_offset sel_offset
-	, enum band_type cur_band, u8 cur_ch, enum chan_offset cur_offset
-	, enum band_type *band, u8 *ch, u8 *bw, u8 *offset
-	, bool by_int_info, u8 mesh_only, const char *caller);
+#define REQ_BAND_NONE	-1	/* ch selection without specific band */
 
-RTW_FUNC_2G_5G_ONLY bool rtw_rfctl_choose_chbw(struct rf_ctl_t *rfctl, u8 sel_ch, u8 max_bw, enum chan_offset sel_offset
-	, u8 cur_ch, enum chan_offset cur_offset, u8 *ch, u8 *bw, u8 *offset, bool by_int_info, u8 mesh_only, const char *caller);
+#define REQ_CH_SETUP	0	/* ap/mesh setup by user space daemon (ex: wpa_supplicant/hostapd) */
+#define REQ_CH_NONE	-1	/* ch selection without specific ch */
+#define REQ_CH_INT_INFO	-2	/* ch selection consider interference info */
+
+#define REQ_BW_NONE	-1	/* ch selection without specific bw */
+#define REQ_BW_ORI	-2	/* ch selection with bw limit by value of setup */
+#define REQ_BW_MAX	-3	/* ch selection without specific limit */
+
+#define REQ_OFFSET_NONE	-1	/* ch selection without specific offset */
+
+struct bss_ch_sel_req {
+	s8 band; /* >= 0: enum band_type, < 0:  REQ_BAND_XXX */
+	s16 ch; /* > 0: u8, <= 0:  REQ_CH_XXX */
+	s8 bw; /* >= 0: enum channel_width, < 0:  REQ_BW_XXX */
+	s8 offset; /* >= 0: enum chan_offset, < 0:  REQ_OFFSET_XXX */
+};
+
+#define DUMMY_BSS_CH_SEL_REQ {REQ_BAND_NONE, REQ_CH_SETUP, REQ_BW_NONE, REQ_OFFSET_NONE}
+
+bool rtw_choose_bss_bchbw_iflbmp(struct dvobj_priv *dvobj
+	, u8 hwband, u32 iflbmp, const struct bss_ch_sel_req *req
+	, enum band_type *band, u8 *ch, u8 *bw, u8 *offset
+	, const char *caller);
+
+bool rtw_dfs_bss_ch_switch(struct dvobj_priv *dvobj, u8 hwband, u32 iflbmp);
 
 void rtw_rfctl_dfs_init(struct rf_ctl_t *rfctl, struct registry_priv *regsty);
 

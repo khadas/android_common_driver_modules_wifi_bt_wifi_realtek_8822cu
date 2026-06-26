@@ -295,7 +295,7 @@ void bb_reg_dump(void *sel, _adapter *adapter);
 void bb_reg_dump_ex(void *sel, _adapter *adapter);
 void rf_reg_dump(void *sel, _adapter *adapter);
 
-void rtw_sink_rtp_seq_dbg(_adapter *adapter, u8 *ehdr_pos, u16 wifi_seq);
+void rtw_sink_rtp_seq_dbg(_adapter *adapter, u8 *ehdr_pos);
 
 struct sta_info;
 void sta_rx_reorder_ctl_dump(void *sel, struct sta_info *sta);
@@ -623,14 +623,8 @@ ssize_t proc_set_xmit_block(struct file *file, const char __user *buffer, size_t
 #endif
 
 #ifdef CONFIG_PREALLOC_RX_SKB_BUFFER
-int proc_get_rtkm_skb(struct seq_file *m, void *v);
-#endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
-
-#ifdef CONFIG_RTKM
 int proc_get_rtkm_info(struct seq_file *m, void *v);
-ssize_t proc_set_rtkm_info(struct file *file, const char __user *buffer,
-			   size_t count, loff_t *pos, void *data);
-#endif /* CONFIG_RTKM */
+#endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
 
 #ifdef CONFIG_IEEE80211W
 ssize_t proc_set_tx_sa_query(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data);
@@ -708,10 +702,23 @@ int proc_get_smps(struct seq_file *m, void *v);
 int proc_get_defs_param(struct seq_file *m, void *v);
 ssize_t proc_set_defs_param(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data);
 
+#ifdef CONFIG_ECSA
 #if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
 ssize_t proc_set_ap_csa_cnt(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data);
 int proc_get_ap_csa_cnt(struct seq_file *m, void *v);
 #endif
+#ifdef PRIVATE_R
+ssize_t proc_set_p2p_park_ch(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data);
+int proc_get_p2p_park_ch(struct seq_file *m, void *v);
+#endif /* PRIVATE_R */
+#endif /* CONFIG_ECSA */
+
+int proc_get_disconnect_info(struct seq_file *m, void *v);
+ssize_t proc_set_disconnect_info(struct file *file, const char __user *buffer,
+				 size_t count, loff_t *pos, void *data);
+
+ssize_t proc_set_igi_offset(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data);
+int proc_get_igi_offset(struct seq_file *m, void *v);
 
 #define _drv_always_		1
 #define _drv_emerg_			2

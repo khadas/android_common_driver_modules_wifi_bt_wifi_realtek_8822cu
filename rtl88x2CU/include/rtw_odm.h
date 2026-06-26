@@ -37,23 +37,13 @@ typedef enum _HAL_PHYDM_OPS {
 #define rtw_phydm_func_disable_all(adapter)	\
 		rtw_phydm_ability_ops(adapter, HAL_PHYDM_DIS_ALL_FUNC, 0)
 
-#ifdef CONFIG_RTW_ACS
 #define rtw_phydm_func_for_offchannel(adapter) \
 		do { \
 			rtw_phydm_ability_ops(adapter, HAL_PHYDM_DIS_ALL_FUNC, 0); \
-			if (rtw_cfg_adaptivity_needed(adapter)) \
-				rtw_phydm_ability_ops(adapter, HAL_PHYDM_FUNC_SET, ODM_BB_ADAPTIVITY); \
+			rtw_phydm_ability_ops(adapter, HAL_PHYDM_FUNC_SET, ODM_BB_ADAPTIVITY); \
 			if (IS_ACS_ENABLE(adapter))\
 				rtw_phydm_ability_ops(adapter, HAL_PHYDM_FUNC_SET, ODM_BB_ENV_MONITOR); \
 		} while (0)
-#else
-#define rtw_phydm_func_for_offchannel(adapter) \
-		do { \
-			rtw_phydm_ability_ops(adapter, HAL_PHYDM_DIS_ALL_FUNC, 0); \
-			if (rtw_cfg_adaptivity_needed(adapter)) \
-				rtw_phydm_ability_ops(adapter, HAL_PHYDM_FUNC_SET, ODM_BB_ADAPTIVITY); \
-		} while (0)
-#endif
 
 #define rtw_phydm_func_clr(adapter, ability)	\
 		rtw_phydm_ability_ops(adapter, HAL_PHYDM_FUNC_CLR, ability)
@@ -70,6 +60,10 @@ static inline u32 rtw_phydm_ability_get(_adapter *adapter)
 	return rtw_phydm_ability_ops(adapter, HAL_PHYDM_ABILITY_GET, 0);
 }
 
+enum rfk_tri_type {
+	RFK_TYPE_FORCE_NOT_DO,
+	RFK_TYPE_FORCE_DO,
+};
 
 void rtw_odm_init_ic_type(_adapter *adapter);
 
@@ -91,10 +85,19 @@ enum txpwr_lmt_reg_exc_match {
 	TXPWR_LMT_REG_EXC_MATCH_DOMAIN,
 };
 
-enum txpwr_lmt_reg_exc_match rtw_txpwr_hal_lmt_reg_exc_search(struct dvobj_priv* dvobj, const char *country, u8 domain, const char **reg_name);
+enum txpwr_lmt_reg_exc_match rtw_txpwr_hal_lmt_reg_exc_search(struct dvobj_priv* dvobj
+	, const char *country, u8 domain, const char **reg_name);
+#if CONFIG_IEEE80211_BAND_6GHZ
+enum txpwr_lmt_reg_exc_match rtw_txpwr_hal_lmt_reg_exc_6g_search(struct dvobj_priv* dvobj
+	, const char *country, u8 domain, const char **reg_name);
+#endif
 bool rtw_txpwr_hal_lmt_reg_search(struct dvobj_priv* dvobj, enum band_type band, const char *name);
 void rtw_txpwr_hal_set_current_lmt_regs_by_name(struct dvobj_priv* dvobj, char *names_of_band[], int names_len_of_band[]);
 void rtw_txpwr_hal_get_current_lmt_regs_name(struct dvobj_priv* dvobj, char *names_of_band[], int names_len_of_band[]);
+#if CONFIG_IEEE80211_BAND_6GHZ
+bool rtw_txpwr_hal_tpe_allow(struct dvobj_priv *dvobj, struct country_ie_slave_record *cisr);
+void rtw_txpwr_hal_set_tpe_infos(struct dvobj_priv *dvobj);
+#endif
 #endif /* CONFIG_TXPWR_LIMIT */
 
 #ifdef CONFIG_DFS_MASTER
@@ -106,6 +109,8 @@ void rtw_dfs_hal_set_cac_status(struct dvobj_priv *dvobj, u8 band_idx, bool cac)
 void rtw_dfs_hal_radar_detect_result_polling(struct dvobj_priv *dvobj, u8 band_idx, u8 *radar_cch, u8 *radar_bw);
 u8 rtw_dfs_hal_radar_detect_polling_int_ms(struct dvobj_priv *dvobj);
 #endif /* CONFIG_DFS_MASTER */
+
+u8 rtw_link_hal_core_stop_beacon(struct _ADAPTER_LINK *alink, bool stop, u8 flag);
 
 void rtw_odm_parse_rx_phy_status_chinfo(union recv_frame *rframe, u8 *phys);
 

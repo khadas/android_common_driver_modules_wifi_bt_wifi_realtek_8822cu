@@ -56,10 +56,6 @@
 #include <linux/list.h>
 #include <linux/vmalloc.h>
 
-#ifdef CONFIG_RTKM
-#include "rtw_mem.h"
-#endif /* CONFIG_RTKM */
-
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
 	#include <uapi/linux/sched/types.h>
 #endif
@@ -164,7 +160,7 @@
  * refs/heads/android13-5.15-lts (5.15.106)
  */
 #if (defined(CONFIG_AMLOGIC_KERNEL_VERSION) && (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 94)))
-        #define CONFIG_MLD_KERNEL_PATCH
+        #define CONFIG_ACK_5_15_LTS_KERNEL
 #endif
 
 typedef struct	semaphore _sema;
@@ -221,6 +217,10 @@ typedef void		*_thread_hdl_;
 typedef int		thread_return;
 typedef void	*thread_context;
 
+#define RTW_TASK_COMM_LEN TASK_COMM_LEN
+static inline void rtw_get_task_comm(char *dst) { memcpy(dst, current->comm, RTW_TASK_COMM_LEN); }
+static inline unsigned int rtw_get_cpu_id(void) { return smp_processor_id(); }
+
 typedef void timer_hdl_return;
 typedef void *timer_hdl_context;
 
@@ -234,8 +234,144 @@ typedef void *timer_hdl_context;
 	#define DMA_BIT_MASK(n) (((n) == 64) ? ~0ULL : ((1ULL<<(n))-1))
 #endif
 
+#define CONFIG_OSDEP_DIV64_API
+
+static inline u64 rtw_modular64(u64 x, u64 y)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0))
+	u64 r = 0;
+#else
+	u32 r = 0;
+#endif
+
+	if (0 == y)
+		return 0;
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0))
+	div64_u64_rem(x, y, &r);
+#else
+	WARN_ON(y > U32_MAX);
+	div_u64_rem(x, y, &r);
+#endif
+
+	return r;
+}
+
+static inline u64 rtw_division64(u64 x, u64 y)
+{
+	return (0 != y) ? div64_u64(x, y) : 0;
+}
+
+static inline s64 rtw_division64_s64(s64 x, s64 y)
+{
+	return (0 != y) ? div64_s64(x, y) : 0;
+}
+
 typedef unsigned long systime;
 typedef ktime_t sysptime;
+
+#define CONFIG_OSDEP_SPTIME_API
+
+static inline sysptime rtw_sptime_get(void)
+{
+	return ktime_get(); /* CLOCK_MONOTONIC */
+}
+
+static inline sysptime rtw_sptime_get_raw(void)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 17, 0))
+	return ktime_get_raw(); /* CLOCK_MONOTONIC_RAW */
+#else
+	return ktime_get(); /* CLOCK_MONOTONIC */
+#endif
+}
+
+static inline sysptime rtw_sptime_set(s64 secs, const u32 nsecs)
+{
+	return ktime_set(secs, nsecs);
+}
+
+static inline sysptime rtw_sptime_zero(void)
+{
+	return ktime_set(0, 0);
+}
+
+/*
+ *   cmp1  < cmp2: return <0
+ *   cmp1 == cmp2: return 0
+ *   cmp1  > cmp2: return >0
+ */
+static inline int rtw_sptime_cmp(const sysptime cmp1, const sysptime cmp2)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
+	return ktime_compare(cmp1, cmp2);
+#else
+	if (cmp1.tv64 < cmp2.tv64)
+		return -1;
+	if (cmp1.tv64 > cmp2.tv64)
+		return 1;
+	return 0;
+#endif
+}
+
+/*
+ * sub = lhs - rhs, in normalized form
+ */
+static inline sysptime rtw_sptime_sub(const sysptime lhs, const sysptime rhs)
+{
+	return ktime_sub(lhs, rhs);
+}
+
+/*
+ * add = lhs + rhs, in normalized form
+ */
+static inline sysptime rtw_sptime_add(const sysptime lhs, const sysptime rhs)
+{
+	return ktime_add(lhs, rhs);
+}
+
+static inline s64 rtw_sptime_to_ms(const sysptime sptime)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 35))
+	return ktime_to_ms(sptime);
+#else
+	struct timeval tv = ktime_to_timeval(sptime);
+
+	return (s64) tv.tv_sec * MSEC_PER_SEC + tv.tv_usec / USEC_PER_MSEC;
+#endif
+}
+
+static inline sysptime rtw_ms_to_sptime(u64 ms)
+{
+	return ns_to_ktime(ms * NSEC_PER_MSEC);
+}
+
+static inline s64 rtw_sptime_to_us(const sysptime sptime)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 22))
+	return ktime_to_us(sptime);
+#else
+	struct timeval tv = ktime_to_timeval(sptime);
+
+	return (s64) tv.tv_sec * USEC_PER_SEC + tv.tv_usec;
+#endif
+}
+
+static inline sysptime rtw_us_to_sptime(u64 us)
+{
+	return ns_to_ktime(us * NSEC_PER_USEC);
+}
+
+static inline s64 rtw_sptime_to_ns(const sysptime sptime)
+{
+	return ktime_to_ns(sptime);
+}
+
+static inline sysptime rtw_ns_to_sptime(u64 ns)
+{
+	return ns_to_ktime(ns);
+}
+
 typedef struct tasklet_struct _tasklet;
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 22))
@@ -269,6 +405,11 @@ __inline static void rtw_list_delete(_list *plist)
 __inline static _list *get_next(_list	*list)
 {
 	return list->next;
+}
+
+__inline static _list *get_prev(_list	*list)
+{
+	return list->prev;
 }
 
 #define LIST_CONTAINOR(ptr, type, member) \
@@ -317,9 +458,11 @@ __inline static void _rtw_spinunlock_bh(_lock *plock)
 	spin_unlock_bh(plock);
 }
 
-__inline static int _rtw_spin_is_locked(_lock *plock)
+static inline void _rtw_spin_warn_locked(_lock *plock, bool locked)
 {
-	return spin_is_locked(plock);
+#ifdef CONFIG_SMP
+	WARN_ON(locked == spin_is_locked(plock));
+#endif
 }
 
 #define enter_critical_bh(plock) _rtw_spinlock_bh(plock)
@@ -369,13 +512,13 @@ __inline static _list	*get_list_head(_queue	*queue)
 	return &(queue->queue);
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
 static inline void timer_hdl(struct timer_list *in_timer)
 #else
 static inline void timer_hdl(unsigned long cntx)
 #endif
 {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
 	_timer *ptimer = from_timer(ptimer, in_timer, timer);
 #else
 	_timer *ptimer = (_timer *)cntx;
@@ -388,7 +531,7 @@ __inline static void _init_timer(_timer *ptimer, _nic_hdl nic_hdl, void *pfunc, 
 	ptimer->function = pfunc;
 	ptimer->arg = cntx;
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
 	timer_setup(&ptimer->timer, timer_hdl, 0);
 #else
 	/* setup_timer(ptimer, pfunc,(u32)cntx);	 */
@@ -609,10 +752,6 @@ extern struct net_device *rtw_alloc_etherdev(int sizeof_priv);
 #ifndef static_assert
 #define static_assert(expr, ...) __static_assert(expr, ##__VA_ARGS__, #expr)
 #define __static_assert(expr, msg, ...) _Static_assert(expr, msg)
-#endif
-
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0))
-#define dev_addr_mod(dev, offset, addr, len) _rtw_memcpy(&dev->dev_addr[offset], addr, len)
 #endif
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0))

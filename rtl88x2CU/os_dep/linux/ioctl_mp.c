@@ -716,7 +716,7 @@ int rtw_mp_txpower(struct net_device *dev,
 	u32 idx_a = 0, idx_b = 0, idx_c = 0, idx_d = 0;
 	int MsetPower = 1;
 	u8 *input = NULL;
-	char pout_str_buf[8];
+	char pout_str_buf[7];
 	u8 res = 0;
 	char *pextra;
 
@@ -1040,9 +1040,9 @@ int rtw_mp_ctx(struct net_device *dev,
 	       struct iw_point *wrqu, char *extra)
 {
 	u32 pkTx = 1;
-	int countPkTx = 1, cotuTx = 1, CarrSprTx = 1, scTx = 1, sgleTx = 1, stop = 1, payload = 1;
+	int countPkTx = 1, cotuTx = 1, CarrSprTx = 1, scTx = 1, sgleTx = 1, stop = 1, payload = 1 ,blimitpktval = 1;
 	u32 bStartTest = 1;
-	u32 count = 0, pktinterval = 0, pktlen = 0;
+	u32 count = 0, pktinterval = 0, pktlen = 0, limitpktval = 0;
 	u8 status;
 	struct mp_priv *pmp_priv;
 	struct pkt_attrib *pattrib;
@@ -1078,6 +1078,7 @@ int rtw_mp_ctx(struct net_device *dev,
 	pkTx = strncmp(extra, "background,pkt", 20);
 	stop = strncmp(extra, "stop", 4);
 	payload = strncmp(extra, "payload=", 8);
+	blimitpktval = strncmp(extra, "lmtpktval=", 8);
 
 	if (sscanf(extra, "count=%d,pkt", &count) > 0)
 		RTW_INFO("count= %d\n", count);
@@ -1085,6 +1086,8 @@ int rtw_mp_ctx(struct net_device *dev,
 		RTW_INFO("pktinterval= %d\n", pktinterval);
 	if (sscanf(extra, "pktlen=%d", &pktlen) > 0)
 		RTW_INFO("pktlen= %d\n", pktlen);
+	if (sscanf(extra, "lmtpktval=%d", &limitpktval) > 0)
+			RTW_INFO("limitpktval= %d\n", limitpktval);
 
 	if (payload == 0) {
 			payload = MP_TX_Payload_default_random;
@@ -1115,8 +1118,14 @@ int rtw_mp_ctx(struct net_device *dev,
 	_rtw_memset(extra, '\0', strlen(extra));
 
 	if (pktinterval != 0) {
+		if(IS_HARDWARE_TYPE_8822E(padapter)) {
+			if (pmp_priv->blim_pkt_intvl && pktinterval < 2000) {
+				pktinterval = 2000;
+				RTW_INFO("limited interval = %d\n", pktinterval);
+			}
+		}
+		pmp_priv->pktInterval = pktinterval;
 		snprintf(extra, RTW_EXTRA_MAX_LEN, "Pkt Interval = %d", pktinterval);
-		padapter->mppriv.pktInterval = pktinterval;
 		wrqu->length = strlen(extra);
 		return 0;
 
@@ -1145,6 +1154,11 @@ int rtw_mp_ctx(struct net_device *dev,
 				rtw_msleep_os(10);
 			}
 		} while (i < 1000);
+
+	} else if (blimitpktval == 0) {
+
+		pmp_priv->blim_pkt_intvl = limitpktval;
+		RTW_INFO("%s:set limit pkt interval %d!!\n", __func__, limitpktval);
 	} else {
 		bStartTest = 1;
 		odm_write_dig(&pHalData->odmpriv, 0x3f);
@@ -2033,7 +2047,7 @@ int rtw_mp_get_tsside(struct net_device *dev,
 
 	u8 legal_param_num = 1;
 	int param_num;
-	char pout_str_buf[8];
+	char pout_str_buf[7];
 	u8 signed_flag = 0;
 	int integer_num;
 	u32 decimal_num;
@@ -2156,30 +2170,22 @@ int rtw_mp_set_tsside(struct net_device *dev,
 		halrf_tssi_set_de_for_tx_verify(pDM_Odm, tsside_a, RF_PATH_A);
 		mpt_trigger_tssi_tracking(padapter, RF_PATH_A);
 
-	}
-	else if (sscanf(input, "pathb=%d", &tsside_b) == 1) {
+	} else if (sscanf(input, "pathb=%d", &tsside_b) == 1) {
 		snprintf(extra, RTW_EXTRA_MAX_LEN, "Set TSSI DE path_B: %d", tsside_b);
 		halrf_tssi_set_de_for_tx_verify(pDM_Odm, tsside_b, RF_PATH_B);
 		mpt_trigger_tssi_tracking(padapter, RF_PATH_B);
 
-	}
-#if defined(PHYDM_COMPILE_ABOVE_3SS)
-	else if (sscanf(input, "pathc=%d", &tsside_c) == 1) {
+	} else if (sscanf(input, "pathc=%d", &tsside_c) == 1) {
 		snprintf(extra, RTW_EXTRA_MAX_LEN, "Set TSSI DE path_C: %d", tsside_c);
 		halrf_tssi_set_de_for_tx_verify(pDM_Odm, tsside_c, RF_PATH_C);
 		mpt_trigger_tssi_tracking(padapter, RF_PATH_C);
 
-	}
-#endif
-#if defined(PHYDM_COMPILE_ABOVE_3SS)
-	else if (sscanf(input, "pathd=%d", &tsside_d) == 1) {
+	} else if (sscanf(input, "pathd=%d", &tsside_d) == 1) {
 		snprintf(extra, RTW_EXTRA_MAX_LEN, "Set TSSI DE path_D: %d", tsside_d);
 		halrf_tssi_set_de_for_tx_verify(pDM_Odm, tsside_d, RF_PATH_D);
 		mpt_trigger_tssi_tracking(padapter, RF_PATH_D);
 
-	}
-#endif
-	else
+	} else
 		snprintf(extra, RTW_EXTRA_MAX_LEN, "Invalid command format, please input TSSI DE value within patha/b/c/d=xyz");
 
 	wrqu->length = strlen(extra);
@@ -2469,8 +2475,15 @@ int rtw_mp_tx(struct net_device *dev,
 
 			pMptCtx->PMacTxInfo.NDP_sound = FALSE;/*(Adapter.PacketType == NDP_PKT)?TRUE:FALSE;*/
 
+			if (IS_HARDWARE_TYPE_8822E(padapter)) {
+				if (padapter->mppriv.blim_pkt_intvl && padapter->mppriv.pktInterval < 2000) {
+					padapter->mppriv.pktInterval = 2000;
+					RTW_INFO("limited interval = %d\n", padapter->mppriv.pktInterval);
+				}
+			}
+
 			if (padapter->mppriv.pktInterval == 0)
-				pMptCtx->PMacTxInfo.PacketPeriod = 100;
+				pMptCtx->PMacTxInfo.PacketPeriod = 2000;
 			else
 				pMptCtx->PMacTxInfo.PacketPeriod = padapter->mppriv.pktInterval;
 
@@ -3157,7 +3170,7 @@ int rtw_efuse_file_map(struct net_device *dev,
 	pEfuseHal = &pHalData->EfuseHal;
 	if (copy_from_user(extra, wrqu->data.pointer, wrqu->data.length))
 		return -EFAULT;
-
+	extra[wrqu->data.length] = '\0';
 	rtw_efuse_file_map_path = extra;
 
 	_rtw_memset(pEfuseHal->fakeEfuseModifiedMap, 0xFF, EFUSE_MAX_MAP_LEN);
@@ -3240,6 +3253,7 @@ int rtw_bt_efuse_file_map(struct net_device *dev,
 	if (copy_from_user(extra, wrqu->data.pointer, wrqu->data.length))
 		return -EFAULT;
 
+	extra[wrqu->data.length] = '\0';
 	rtw_efuse_file_map_path = extra;
 
 	_rtw_memset(pEfuseHal->fakeBTEfuseModifiedMap, 0xFF, EFUSE_BT_MAX_MAP_LEN);

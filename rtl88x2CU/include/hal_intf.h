@@ -149,6 +149,8 @@ typedef enum _HW_VARIABLES {
 #ifdef CONFIG_GPIO_WAKEUP
 	HW_VAR_WOW_OUTPUT_GPIO,
 	HW_VAR_WOW_INPUT_GPIO,
+#endif
+#if (defined(CONFIG_GPIO_WAKEUP) || defined(CONFIG_BCN_CNT))
 	HW_SET_GPIO_WL_CTRL,
 #endif
 	HW_VAR_SYS_CLKR,
@@ -223,6 +225,12 @@ typedef enum _HW_VARIABLES {
 #ifdef CONFIG_WAKE_ON_BT
 	HW_VAR_WAKE_ON_BT_GPIO_SWITCH,
 #endif
+#ifdef CONFIG_BCN_CNT
+	HW_VAR_RX_BCN_CNT,
+	HW_VAR_TX_BCN_CNT,
+#endif
+	HW_VAR_GPIO_PIN_WL_EN,
+	HW_VAR_GPIO_PIN_WL_DIS,
 } HW_VARIABLES;
 
 typedef enum _HAL_DEF_VARIABLE {
@@ -472,10 +480,7 @@ typedef	enum _RT_EEPROM_TYPE {
 	EEPROM_BOOT_EFUSE,
 } RT_EEPROM_TYPE, *PRT_EEPROM_TYPE;
 
-#ifdef CONFIG_HAL_PREINIT
-#define rtw_set_hal_pre_inited(adapter, set) (adapter_to_dvobj(adapter)->hal_pre_inited = set)
-#define rtw_get_hal_pre_inited(adapter) (adapter_to_dvobj(adapter)->hal_pre_inited)
-#endif
+
 
 #define RF_CHANGE_BY_INIT	0
 #define RF_CHANGE_BY_IPS	BIT28
@@ -899,6 +904,7 @@ s32 rtw_hal_fw_dl(_adapter *padapter, u8 wowlan);
 	void rtw_hal_clear_interrupt(_adapter *padapter);
 #endif
 
+bool rtw_txpwr_hal_is_txpwr_limit_needed(struct dvobj_priv *dvobj);
 bool rtw_txpwr_hal_get_pwr_lmt_en(struct dvobj_priv *dvobj);
 void rtw_hal_set_tx_power_level(_adapter *adapter, u8 channel);
 void rtw_hal_set_txpwr_done(_adapter *adapter);

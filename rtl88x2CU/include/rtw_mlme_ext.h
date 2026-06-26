@@ -26,6 +26,7 @@
 
 #define REAUTH_TO		(300) /* (50) */
 #define REASSOC_TO		(300) /* (50) */
+#define SAE_AUTH_TIMEOUT	(2400)
 /* #define DISCONNECT_TO	(3000) */
 #define ADDBA_TO			(2000)
 
@@ -187,9 +188,12 @@ struct ss_res {
 	u8 state;
 	u8 next_state; /* will set to state on next cmd hdl */
 	int	bss_cnt;
-	u8 activate_ch_cnt;
+	struct beacon_hint_chbmp bcn_hint_chbmp;
 	int	channel_idx;
 	u8 force_ssid_scan;
+#if CONFIG_DFS
+	u16 dfs_scan_ch_ms; /* dwell time for DFS channel */
+#endif
 	int	scan_mode;
 	u16 scan_ch_ms;
 	u32 scan_timeout_ms;
@@ -224,6 +228,7 @@ struct ss_res {
 	u8 igi;		/* 0: use defalut */
 	u8 bw;		/* 0: use default */
 
+	u8 reason;
 	bool acs; /* aim to trigger channel selection when scan done */
 };
 
@@ -249,6 +254,36 @@ enum TDLS_option {
 };
 
 #endif /* CONFIG_TDLS */
+
+enum disconnect_type {
+	DISCONNECTION_NOT_YET_OCCUR,
+	DISCONNECTION_BY_SYSTEM_DUE_TO_HIGH_LAYER_COMMAND,
+	DISCONNECTION_BY_SYSTEM_DUE_TO_NET_DEVICE_DOWN,
+	DISCONNECTION_BY_SYSTEM_DUE_TO_SYSTEM_IN_SUSPEND,
+	DISCONNECTION_BY_DRIVER_DUE_TO_CONNECTION_EXIST,
+	DISCONNECTION_BY_DRIVER_DUE_TO_EACH_IFACE_CHBW_NOT_SYNC,
+	DISCONNECTION_BY_DRIVER_DUE_TO_DFS_DETECTION,
+	DISCONNECTION_BY_DRIVER_DUE_TO_IOCTL_DBG_PORT,
+	DISCONNECTION_BY_DRIVER_DUE_TO_AP_BEACON_CHANGED,
+	DISCONNECTION_BY_DRIVER_DUE_TO_KEEPALIVE_TIMEOUT,
+	DISCONNECTION_BY_DRIVER_DUE_TO_LAYER2_ROAMING_TERMINATE,
+	DISCONNECTION_BY_DRIVER_DUE_TO_JOINBSS_TIMEOUT,
+	DISCONNECTION_BY_FW_DUE_TO_FW_DECISION_IN_WOW_RESUME,
+	DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DISASSOC_IN_WOW_RESUME,
+	DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DEAUTH_IN_WOW_RESUME,
+	DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DEAUTH,
+	DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DISASSOC,
+	DISCONNECTION_BY_DRIVER_DUE_TO_RECEIVE_CSA_NON_DFS,
+	DISCONNECTION_BY_DRIVER_DUE_TO_RECEIVE_CSA_DFS,
+};
+
+#define SSID_CHANGED BIT0
+#define SSID_LENGTH_CHANGED BIT1
+#define BEACON_CHANNEL_CHANGED BIT2
+#define ENCRYPT_PROTOCOL_CHANGED BIT3
+#define PAIRWISE_CIPHER_CHANGED BIT4
+#define GROUP_CIPHER_CHANGED BIT5
+#define IS_8021X_CHANGED BIT6
 
 /*
  * Usage:
@@ -338,6 +373,11 @@ struct mlme_ext_info {
 	u8 ht_vht_received;/*ht_vht_received used to show debug msg BIT(0):HT BIT(1):VHT */
 #endif /* ROKU_PRIVATE */
 
+	enum disconnect_type disconnect_code;
+	u32 illegal_beacon_code;
+	u32 wifi_reason_code;
+	u32 disconnect_occurred_time;
+
 #ifdef CONFIG_WRITE_BCN_LEN_TO_FW
 	u16 last_bcn_len;
 #endif
@@ -393,6 +433,12 @@ struct p2p_oper_class_map {
 	u8 max_chan;
 	u8 inc;
 	enum { BW20, BW40PLUS, BW40MINUS } bw;
+};
+
+struct channel_info_triplet {
+	u8 first_ch;
+	u8 num_of_ch;
+	s8 power_level;
 };
 
 struct mlme_ext_priv {
@@ -495,9 +541,15 @@ struct mlme_ext_priv {
 	bool txss_1ss;
 	u8 txss_momi_type_bk;
 #endif
-#ifdef CONFIG_DFS
+#ifdef CONFIG_ECSA
 	_timer csa_timer;
-#endif /* CONFIG_DFS */
+#endif
+	/* Below record country element*/
+	char country[3];
+	struct channel_info_triplet ch_info[MAX_CHANNEL_NUM];
+	/* Below record channel rpt element */
+	u8 op_class;
+	u8 channel_list[MAX_CHANNEL_NUM];
 };
 
 struct support_rate_handler {
@@ -587,6 +639,14 @@ void sitesurvey_set_offch_state(_adapter *adapter, u8 scan_state);
 #define mlmeext_assign_scan_backop_flags_mesh(mlmeext, flags) do {} while (0)
 #endif /* defined(CONFIG_SCAN_BACKOP) && defined(CONFIG_RTW_MESH) */
 
+#ifdef CONFIG_WOWLAN
+#define IS_WOW_CANT_TX(pwrpriv, pmgntframe) (pwrpriv->bInSuspend && \
+		pmgntframe->attrib.qsel != QSLT_BEACON && \
+		pmgntframe->attrib.qsel != QSLT_CMD)
+#else
+#define IS_WOW_CANT_TX(pwrpriv, pmgntframe) _FALSE
+#endif
+
 u32 rtw_scan_timeout_decision(_adapter *padapter);
 
 void init_mlme_default_rate_set(_adapter *padapter);
@@ -621,15 +681,18 @@ systime rtw_get_on_oper_ch_time(_adapter *adapter);
 systime rtw_get_on_cur_ch_time(_adapter *adapter);
 
 RTW_FUNC_2G_5G_ONLY void set_channel_bwmode(_adapter *padapter, unsigned char channel, unsigned char channel_offset, unsigned short bwmode);
+enum rfk_tri_type;
 void set_bch_bwmode(_adapter *padapter,
 	struct _ADAPTER_LINK *padapter_link,
 	enum band_type band,
 	unsigned char channel,
 	unsigned char channel_offset,
 	unsigned short bwmode,
-	u8 do_rfk);
+	enum rfk_tri_type rt_type);
 
+#ifdef CONFIG_ECSA
 void csa_timer_hdl(void *FunctionContext);
+#endif
 
 unsigned int decide_wait_for_beacon_timeout(unsigned int bcn_interval);
 
@@ -640,7 +703,7 @@ void rtw_clean_dk_section(_adapter *adapter);
 void rtw_clean_hw_dk_cam(_adapter *adapter);
 
 /* modify both HW and cache */
-void write_cam(_adapter *padapter, u8 id, u16 ctrl, u8 *mac, u8 *key, bool ext);
+void write_cam(_adapter *padapter, u8 id, u16 ctrl, u8 *mac, u8 *key);
 void clear_cam_entry(_adapter *padapter, u8 id);
 
 /* modify cache only */
@@ -650,8 +713,6 @@ void clear_cam_cache(_adapter *adapter, u8 id);
 void invalidate_cam_all(_adapter *padapter);
 
 void flush_all_cam_entry(_adapter *padapter);
-
-BOOLEAN IsLegal5GChannel(PADAPTER Adapter, u8 channel);
 
 void site_survey(_adapter *padapter, u8 survey_channel, RT_SCAN_TYPE ScanType);
 u8 collect_bss_info(_adapter *padapter, union recv_frame *precv_frame, WLAN_BSSID_EX *bssid);
@@ -718,9 +779,7 @@ void rtw_bcn_key_err_fix(struct beacon_keys *cur, struct beacon_keys *recv);
 bool rtw_bcn_key_compare(struct beacon_keys *cur, struct beacon_keys *recv);
 int rtw_check_bcn_info(ADAPTER *Adapter, u8 *pframe, u32 packet_len);
 void update_beacon_info(_adapter *padapter, u8 *pframe, uint len, struct sta_info *psta);
-#if CONFIG_DFS
 void process_csa_ie(_adapter *padapter, u8 *ies, uint ies_len);
-#endif
 void update_capinfo(PADAPTER Adapter, u16 updateCap);
 void update_wireless_mode(_adapter *padapter);
 void update_tx_basic_rate(_adapter *padapter, u8 modulation);
@@ -817,7 +876,7 @@ bool rtw_tim_map_anyone_be_set_exclude_aid0(_adapter *padapter, const u8 *map);
 
 u32 report_join_res(_adapter *padapter, int aid_res, u16 status);
 void report_survey_event(_adapter *padapter, union recv_frame *precv_frame);
-void report_surveydone_event(_adapter *padapter, bool acs);
+void report_surveydone_event(_adapter *padapter, u8 reason, bool complete, bool acs);
 u32 report_del_sta_event(_adapter *padapter, unsigned char *MacAddr, unsigned short reason, bool enqueue, u8 locally_generated);
 void report_add_sta_event(_adapter *padapter, unsigned char *MacAddr);
 bool rtw_port_switch_chk(_adapter *adapter);
@@ -876,6 +935,9 @@ int issue_deauth_11w(_adapter *padapter, unsigned char *da, unsigned short reaso
 #endif /* CONFIG_IEEE80211W */
 int issue_action_SM_PS(_adapter *padapter ,  unsigned char *raddr , u8 NewMimoPsMode);
 int issue_action_SM_PS_wait_ack(_adapter *padapter, unsigned char *raddr, u8 NewMimoPsMode, int try_cnt, int wait_ms);
+#ifdef CONFIG_ECSA
+void issue_action_spct_ch_switch(_adapter *padapter, u8 *ra);
+#endif
 
 unsigned int send_delba_sta_tid(_adapter *adapter, u8 initiator, struct sta_info *sta, u8 tid, u8 force);
 unsigned int send_delba_sta_tid_wait_ack(_adapter *adapter, u8 initiator, struct sta_info *sta, u8 tid, u8 force);
@@ -957,6 +1019,7 @@ void mlmeext_sta_add_event_callback(_adapter *padapter, struct sta_info *psta);
 int rtw_get_rx_chk_limit(_adapter *adapter);
 void rtw_set_rx_chk_limit(_adapter *adapter, int limit);
 void linked_status_chk(_adapter *padapter, u8 from_timer);
+void roam_status_chk(_adapter *padapter, u8 from_timer);
 
 #define rtw_get_bcn_cnt(adapter)	(adapter->mlmeextpriv.cur_bcn_cnt)
 #define rtw_get_bcn_dtim_period(adapter)	(adapter->mlmeextpriv.dtim)
@@ -1060,13 +1123,17 @@ u8 chk_bmc_sleepq_hdl(_adapter *padapter, unsigned char *pbuf);
 u8 tx_beacon_hdl(_adapter *padapter, unsigned char *pbuf);
 u8 rtw_set_chbw_hdl(_adapter *padapter, u8 *pbuf);
 u8 rtw_iqk_hdl(_adapter *padapter, unsigned char *pbuf);
+#ifdef CONFIG_RTW_LED_HANDLED_BY_CMD_THREAD
 u8 led_blink_hdl(_adapter *padapter, unsigned char *pbuf);
+#endif
 u8 set_csa_hdl(_adapter *padapter, unsigned char *pbuf);	/* Kurt: Handling DFS channel switch announcement ie. */
 u8 set_ap_csa_hdl(_adapter *adapter, unsigned char *pbuf);
 u8 bcn_control_hdl(_adapter *adapter, unsigned char *pbuf);
 void rtw_update_mlme(_adapter *adapter, u8 *frame, u32 frame_len);
 u8 rtw_csa_sta_update_cap_hdl(_adapter *adapter, unsigned char *pbuf);
+#ifdef CONFIG_TDLS
 u8 tdls_hdl(_adapter *padapter, unsigned char *pbuf);
+#endif
 u8 run_in_thread_hdl(_adapter *padapter, u8 *pbuf);
 u8 rtw_write_bcnlen_hdl(_adapter *padapter, u8 *pbuf);
 u8 rtw_reqtxrpt_cmd_hdl(_adapter *adapter, u8 *pbuf);
@@ -1081,52 +1148,10 @@ u8 rtw_get_ch_utilization(_adapter *adapter);
 void rtw_ch_util_rpt(_adapter *adapter);
 #endif
 
-#define GEN_MLME_EXT_HANDLER(cmd, callback_func)	{.cmd_hdl = cmd, .callback = callback_func},
-
 struct rtw_cmd {
 	u8(*cmd_hdl)(_adapter *padapter, u8 *pbuf);
 	void (*callback)(_adapter  *padapter, struct cmd_obj *cmd);
 };
-
-#ifdef _RTW_CMD_C_
-#ifdef CONFIG_RTW_MESH
-extern u8 rtw_mesh_set_plink_state_cmd_hdl(_adapter *adapter, u8 *parmbuf);
-#else
-u8 rtw_mesh_set_plink_state_cmd_hdl(_adapter *adapter, u8 *parmbuf) { return H2C_CMD_FAIL; };
-#endif
-
-struct rtw_cmd wlancmds[] = {
-	GEN_MLME_EXT_HANDLER(join_cmd_hdl, NULL) /*CMD_JOINBSS*/
-	GEN_MLME_EXT_HANDLER(disconnect_hdl, rtw_disassoc_cmd_callback) /*CMD_DISCONNECT*/
-	GEN_MLME_EXT_HANDLER(createbss_hdl, NULL) /*CMD_CREATE_BSS*/
-	GEN_MLME_EXT_HANDLER(setopmode_hdl, NULL) /*CMD_SET_OPMODE*/
-	GEN_MLME_EXT_HANDLER(sitesurvey_cmd_hdl, rtw_survey_cmd_callback) /*CMD_SITE_SURVEY*/
-	GEN_MLME_EXT_HANDLER(setauth_hdl, NULL) /*CMD_SET_AUTH*/
-	GEN_MLME_EXT_HANDLER(setkey_hdl, NULL) /*CMD_SET_KEY*/
-	GEN_MLME_EXT_HANDLER(set_stakey_hdl, rtw_setstaKey_cmdrsp_callback) /*CMD_SET_STAKEY*/
-	GEN_MLME_EXT_HANDLER(add_ba_hdl, NULL) /*CMD_ADD_BAREQ*/
-	GEN_MLME_EXT_HANDLER(rtw_set_chbw_hdl, NULL) /*CMD_SET_CHANNEL*/
-	GEN_MLME_EXT_HANDLER(tx_beacon_hdl, NULL) /*CMD_TX_BEACON*/
-	GEN_MLME_EXT_HANDLER(mlme_evt_hdl, NULL) /*CMD_SET_MLME_EVT*/
-	GEN_MLME_EXT_HANDLER(rtw_drvextra_cmd_hdl, NULL) /*CMD_SET_DRV_EXTRA*/
-	GEN_MLME_EXT_HANDLER(rtw_set_chplan_hdl, NULL) /*CMD_SET_CHANPLAN*/
-	GEN_MLME_EXT_HANDLER(led_blink_hdl, NULL) /*CMD_LEDBLINK*/
-	GEN_MLME_EXT_HANDLER(set_csa_hdl, NULL) /*CMD_SET_CHANSWITCH*/
-	GEN_MLME_EXT_HANDLER(tdls_hdl, NULL) /*CMD_TDLS*/
-	GEN_MLME_EXT_HANDLER(chk_bmc_sleepq_hdl, NULL) /*CMD_CHK_BMCSLEEPQ*/
-	GEN_MLME_EXT_HANDLER(run_in_thread_hdl, NULL) /*CMD_RUN_INTHREAD*/
-	GEN_MLME_EXT_HANDLER(add_ba_rsp_hdl, NULL) /*CMD_ADD_BARSP*/
-	GEN_MLME_EXT_HANDLER(rm_post_event_hdl, NULL) /*CMD_RM_POST_EVENT*/
-	GEN_MLME_EXT_HANDLER(rtw_mesh_set_plink_state_cmd_hdl, NULL) /*CMD_SET_MESH_PLINK_STATE*/
-	GEN_MLME_EXT_HANDLER(rtw_iqk_hdl, NULL) /*CMD_DO_IQK*/
-	GEN_MLME_EXT_HANDLER(rtw_get_chplan_hdl, rtw_get_chplan_callback) /* CMD_GET_CHANPLAN */
-	GEN_MLME_EXT_HANDLER(rtw_write_bcnlen_hdl, NULL) /* CMD_WRITE_BCN_LEN */
-	GEN_MLME_EXT_HANDLER(set_ap_csa_hdl, NULL) /* CMD_AP_CHANSWITCH */
-	GEN_MLME_EXT_HANDLER(rtw_reqtxrpt_cmd_hdl, NULL) /* CMD_REQ_TXRPT */
-	GEN_MLME_EXT_HANDLER(bcn_control_hdl, NULL) /* CMD_BCN_CONTROL */
-	GEN_MLME_EXT_HANDLER(rtw_csa_sta_update_cap_hdl, NULL) /* CMD_BCN_CONTROL */
-};
-#endif
 
 struct rtw_evt_header {
 	u8 id;
@@ -1143,26 +1168,11 @@ enum rtw_event_id {
 	EVT_WMM_UPDATE, /*5*/
 #ifdef CONFIG_IEEE80211W
 	EVT_TIMEOUT_STA, /*6*/
-#endif /* CONFIG_IEEE80211W */
+#endif
 #ifdef CONFIG_RTW_80211R
 	EVT_FT_REASSOC, /*7*/
 #endif
 	EVT_ID_MAX
 };
-#ifdef _RTW_MLME_EXT_C_
-static struct rtw_event wlanevents[] = {
-	{sizeof(struct survey_event), &rtw_survey_event_callback}, /*EVT_SURVEY*/
-	{sizeof(struct surveydone_event), &rtw_surveydone_event_callback}, /*EVT_SURVEY_DONE*/
-	{sizeof(struct joinbss_event), &rtw_joinbss_event_callback}, /*EVT_JOINBSS*/
-	{sizeof(struct stassoc_event), &rtw_stassoc_event_callback}, /*EVT_ADD_STA*/
-	{sizeof(struct stadel_event), &rtw_stadel_event_callback}, /*EVT_DEL_STA*/
-	{sizeof(struct wmm_event), &rtw_wmm_event_callback}, /*EVT_WMM_UPDATE*/
-	#ifdef CONFIG_IEEE80211W
-	{sizeof(struct stadel_event), &rtw_sta_timeout_event_callback}, /*EVT_TIMEOUT_STA*/
-	#endif /* CONFIG_IEEE80211W */
-	#if defined(CONFIG_IOCTL_CFG80211) && defined(CONFIG_RTW_80211R)
-	{sizeof(struct stassoc_event), &rtw_ft_reassoc_event_callback}, /*EVT_FT_REASSOC*/
-	#endif
-};
-#endif/* _RTW_MLME_EXT_C_ */
+
 #endif

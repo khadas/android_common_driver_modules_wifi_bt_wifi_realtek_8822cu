@@ -204,9 +204,9 @@ u8 rtw_mgnt_tx_cmd(_adapter *adapter, u8 tx_ch, u8 no_cck, const u8 *buf, size_t
 struct mgnt_tx_parm {
 	u8 tx_ch;
 	u8 no_cck;
-	const u8 *buf;
 	size_t len;
 	int wait_ack;
+	u8 buf[];
 };
 #endif
 
@@ -265,6 +265,7 @@ enum IPS_CTRL_TYPE {
 	IPS_CTRL_ENTER = 0,
 	IPS_CTRL_LEAVE_SET_MODE = 1,
 	IPS_CTRL_LEAVE_SRESET = 2,
+	IPS_CTRL_LEAVE_SCAN = 3,
 	IPS_CTRL_MAX,
 };
 
@@ -333,9 +334,7 @@ struct createbss_parm {
 	/* used by AP/Mesh mode now */
 	u8 ifbmp;
 	u8 excl_ifbmp;
-	s16 req_ch;
-	s8 req_bw;
-	s8 req_offset;
+	struct bss_ch_sel_req ch_sel;
 };
 
 
@@ -354,7 +353,7 @@ Command-Event Mode
 */
 
 #define RTW_SSID_SCAN_AMOUNT 9 /* for WEXT_CSCAN_AMOUNT 9 */
-#define RTW_CHANNEL_SCAN_AMOUNT (14+37)
+#define RTW_CHANNEL_SCAN_AMOUNT MAX_CHANNEL_NUM
 struct sitesurvey_parm {
 	sint scan_mode;	/* active: 1, passive: 0 */
 	/* sint bsslimit;	// 1 ~ 48 */
@@ -572,6 +571,10 @@ struct bcn_control_param {
 	u8 control; /* 0: stop beaon, 1: resume beacon */
 };
 
+struct ecsa_control_param {
+	u8 need_disconnect;
+};
+
 #define GEN_CMD_CODE(cmd)	cmd ## _CMD_
 
 
@@ -601,19 +604,13 @@ Result:
 #define H2C_CMD_FAIL			0x0A
 #define H2C_MEMORY			0x0B
 
-void rtw_init_sitesurvey_parm(_adapter *padapter, struct sitesurvey_parm *pparm);
+void rtw_init_sitesurvey_parm(struct sitesurvey_parm *pparm);
+void rtw_auto_scan_ch_list_init(struct sitesurvey_parm *parm, u8 band_bmp, u8 flags);
 u8 rtw_sitesurvey_cmd(_adapter *padapter, struct sitesurvey_parm *pparm);
 #ifdef CONFIG_AP_MODE
 u8 rtw_create_ibss_cmd(_adapter *adapter, int flags);
 u8 rtw_startbss_cmd(_adapter *adapter, int flags);
 #endif
-
-#define REQ_BAND_NONE	-1
-#define REQ_CH_NONE	-1
-#define REQ_CH_INT_INFO	-2
-#define REQ_BW_NONE	-1
-#define REQ_BW_ORI	-2
-#define REQ_OFFSET_NONE	-1
 
 struct sta_info;
 extern u8 rtw_setstakey_cmd(_adapter  *padapter, struct sta_info *sta, u8 key_type, bool enqueue);
@@ -661,10 +658,6 @@ u8 rtw_dm_ra_mask_wk_cmd(_adapter *padapter, struct sta_info *psta);
 
 u8 rtw_ips_ctrl_wk_cmd(_adapter *padapter, u8 ips_ctrl_type, u8 ips_mode, u8 flags);
 
-#if CONFIG_DFS
-void rtw_dfs_ch_switch_hdl(struct dvobj_priv *dvobj);
-#endif
-
 #ifdef CONFIG_AP_MODE
 u8 rtw_chk_hi_queue_cmd(_adapter *padapter);
 #endif /* CONFIG_AP_MODE */
@@ -686,11 +679,11 @@ u8 rtw_iqk_cmd(_adapter *padapter, u8 flags);
 extern u8 rtw_led_blink_cmd(_adapter *padapter, void *pLed);
 #endif
 
-extern u8 rtw_set_csa_cmd(_adapter *adapter);
+extern u8 rtw_set_csa_cmd(_adapter *adapter, u8 need_discon);
 extern u8 rtw_set_ap_csa_cmd(_adapter *adapter);
 u8 bcn_control_cmd(_adapter *adapter, u8 control);
 u8 rtw_csa_sta_update_cap_cmd(_adapter *adapter);
-extern u8 rtw_tdls_cmd(_adapter *padapter, u8 *addr, u8 option);
+extern u8 rtw_tdls_cmd(_adapter *padapter, u8 *addr, u8 option, u8 flags);
 
 u8 rtw_mp_cmd(_adapter *adapter, u8 mp_cmd_id, u8 flags);
 

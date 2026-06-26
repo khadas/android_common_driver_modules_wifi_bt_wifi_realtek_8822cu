@@ -15,6 +15,7 @@
 #define _HCI_INTF_C_
 
 #include <drv_types.h>
+#include <rtw_io_records.h>
 #include <hal_data.h>
 
 #include <platform_ops.h>
@@ -48,8 +49,13 @@ static void rtw_dev_shutdown(struct device *dev)
 	struct dvobj_priv *dvobj = NULL;
 	_adapter *adapter = NULL;
 	struct cmd_priv *pcmdpriv;
+#ifdef DBG_CONFIG_ERROR_RESET
+	HAL_DATA_TYPE *pHalData = NULL;
+	struct sreset_priv *psrtpriv = NULL;
+#endif
 
 	RTW_INFO("%s\n", __func__);
+
 
 	if (usb_intf) {
 		dvobj = usb_get_intfdata(usb_intf);
@@ -59,12 +65,29 @@ static void rtw_dev_shutdown(struct device *dev)
 				if (!rtw_is_surprise_removed(adapter)) {
 					#ifdef CONFIG_WOWLAN
 					struct pwrctrl_priv *pwrctl = adapter_to_pwrctl(adapter);
+					#endif
 
+					#ifdef DBG_CONFIG_ERROR_RESET
+					pHalData = GET_HAL_DATA(adapter);
+					psrtpriv = &pHalData->srestpriv;
+
+					psrtpriv->user_cmd_running = _TRUE;
+
+					if (psrtpriv->silent_reset_inprogress) {
+						wait_for_completion_timeout(&psrtpriv->sreset_done, msecs_to_jiffies(3000));
+						RTW_INFO("%s - sreset done\n", __func__);
+					}
+					#endif
+					#ifdef CONFIG_WOWLAN
 					#ifdef CONFIG_GPIO_WAKEUP
 					/*default wake up pin change to BT*/
 					RTW_INFO("%s:default wake up pin change to BT\n", __FUNCTION__);
 					rtw_hal_switch_gpio_wl_ctrl(adapter, pwrctl->wowlan_gpio_index, _FALSE);
 					#endif /* CONFIG_GPIO_WAKEUP */
+
+					#ifdef CONFIG_BCN_CNT
+					rtw_hal_switch_gpio_wl_ctrl(adapter, BCN_CNT_GPIO_IDX, _FALSE);
+					#endif
 
 					if (pwrctl->wowlan_mode == _TRUE)
 						RTW_PRINT("%s wowlan_mode ==_TRUE do not run rtw_hal_deinit()\n", __FUNCTION__);
@@ -91,6 +114,9 @@ static void rtw_dev_shutdown(struct device *dev)
 						rtw_hal_deinit(adapter);
 						rtw_set_surprise_removed(adapter);
 					}
+					#ifdef DBG_CONFIG_ERROR_RESET
+					psrtpriv->user_cmd_running = _FALSE;
+					#endif
 				}
 			}
 			ATOMIC_SET(&dvobj->continual_io_error, MAX_CONTINUAL_IO_ERR + 1);
@@ -269,6 +295,7 @@ static struct usb_device_id rtw_usb_id_tbl[] = {
 	{USB_DEVICE_AND_INTERFACE_INFO(USB_VENDER_ID_REALTEK, 0xA725, 0xff, 0xff, 0xff), .driver_info = RTL8192F}, /* 8725AU 2*2 */
 	/*=== Customer ID ===*/
 	{USB_DEVICE(0x0b05, 0x18f1), .driver_info = RTL8192F}, /* ASUS USB-N13 C1 */
+	{USB_DEVICE(0x3574, 0x4261), .driver_info = RTL8192F}, /* COMFAST 8192fm */
 #endif
 
 #ifdef CONFIG_RTL8821C
@@ -284,6 +311,8 @@ static struct usb_device_id rtw_usb_id_tbl[] = {
 	{USB_DEVICE_AND_INTERFACE_INFO(USB_VENDER_ID_REALTEK, 0x8731, 0xff, 0xff, 0xff), .driver_info = RTL8821C}, /* 8731AU */
 	{USB_DEVICE_AND_INTERFACE_INFO(USB_VENDER_ID_REALTEK, 0xC80C, 0xff, 0xff, 0xff), .driver_info = RTL8821C}, /* 8821CUH */
 	/*=== Customer ID ===*/
+	{USB_DEVICE_AND_INTERFACE_INFO(0x3574, 0x5211, 0xff, 0xff, 0xff), .driver_info = RTL8821C}, /* COMFAST 8811CU */
+	{USB_DEVICE_AND_INTERFACE_INFO(0x3574, 0x5231, 0xff, 0xff, 0xff), .driver_info = RTL8821C}, /* COMFAST 8821CU */
 #endif
 
 #ifdef CONFIG_RTL8710B
@@ -536,6 +565,10 @@ static void rtw_decide_chip_type_by_usb_info(struct dvobj_priv *pdvobjpriv, cons
 
 }
 
+#ifdef CONFIG_BCN_CNT
+extern int rtw_bcn_cnt_trx_switch;
+#endif
+
 static struct dvobj_priv *usb_dvobj_init(struct usb_interface *usb_intf, const struct usb_device_id *pdid)
 {
 	int	i;
@@ -688,6 +721,10 @@ static struct dvobj_priv *usb_dvobj_init(struct usb_interface *usb_intf, const s
 		goto free_dvobj;
 	}
 
+#ifdef CONFIG_BCN_CNT
+	pdvobjpriv->bcn_cnt_trx_switch = rtw_bcn_cnt_trx_switch;
+#endif
+
 	/*step 1-1., decide the chip_type via driver_info*/
 	pdvobjpriv->interface_type = RTW_USB;
 	rtw_decide_chip_type_by_usb_info(pdvobjpriv, pdid);
@@ -697,6 +734,10 @@ static struct dvobj_priv *usb_dvobj_init(struct usb_interface *usb_intf, const s
 	rtw_reset_continual_io_error(pdvobjpriv);
 
 	usb_get_dev(pusbd);
+
+#ifdef CONFIG_SELF_DIAG_INFO
+	_rtw_memset(&(pdvobjpriv->trx_stats), 0, sizeof(struct trx_stats));
+#endif
 
 	status = _SUCCESS;
 
@@ -1352,12 +1393,6 @@ static int rtw_drv_init(struct usb_interface *pusb_intf, const struct usb_device
 	}
 #endif
 
-#ifdef CONFIG_HAL_PREINIT
-	if (rtw_hal_init(padapter) == _FAIL)
-		goto free_if_vir;
-	rtw_set_hal_pre_inited(padapter, _TRUE);
-#endif
-
 #ifdef CONFIG_GLOBAL_UI_PID
 	if (ui_pid[1] != 0) {
 		RTW_INFO("ui_pid[1]:%d\n", ui_pid[1]);
@@ -1486,15 +1521,6 @@ static int __init rtw_drv_entry(void)
 	RTW_PRINT(DRV_NAME" BT-Coex version = %s\n", BTCOEXVERSION);
 #endif /* BTCOEXVERSION */
 
-#if (defined(CONFIG_RTKM) && defined(CONFIG_RTKM_BUILT_IN))
-	ret = rtkm_prealloc_init();
-	if (ret) {
-		RTW_INFO("%s: pre-allocate memory failed!!(%d)\n", __FUNCTION__,
-			 ret);
-		goto exit;
-	}
-#endif /* CONFIG_RTKM */
-
 	ret = platform_wifi_power_on();
 	if (ret != 0) {
 		RTW_INFO("%s: power on failed!!(%d)\n", __FUNCTION__, ret);
@@ -1507,6 +1533,7 @@ static int __init rtw_drv_entry(void)
 
 	usb_drv.drv_registered = _TRUE;
 	rtw_suspend_lock_init();
+	rtw_chplan_init();
 	rtw_drv_proc_init();
 	rtw_nlrtw_init();
 #ifdef CONFIG_PLATFORM_CMAP_INTFS
@@ -1514,12 +1541,14 @@ static int __init rtw_drv_entry(void)
 #endif
 	rtw_ndev_notifier_register();
 	rtw_inetaddr_notifier_register();
+	rtw_usb_io_records_init();
 
 	ret = usb_register(&usb_drv.usbdrv);
 
 	if (ret != 0) {
 		usb_drv.drv_registered = _FALSE;
 		rtw_suspend_lock_uninit();
+		rtw_chplan_deinit();
 		rtw_drv_proc_deinit();
 		rtw_nlrtw_deinit();
 #ifdef CONFIG_PLATFORM_CMAP_INTFS
@@ -1527,6 +1556,7 @@ static int __init rtw_drv_entry(void)
 #endif
 		rtw_ndev_notifier_unregister();
 		rtw_inetaddr_notifier_unregister();
+		rtw_usb_io_records_deinit();
 		goto exit;
 	}
 
@@ -1546,6 +1576,7 @@ static void __exit rtw_drv_halt(void)
 	platform_wifi_power_off();
 
 	rtw_suspend_lock_uninit();
+	rtw_chplan_deinit();
 	rtw_drv_proc_deinit();
 	rtw_nlrtw_deinit();
 #ifdef CONFIG_PLATFORM_CMAP_INTFS
@@ -1553,16 +1584,11 @@ static void __exit rtw_drv_halt(void)
 #endif
 	rtw_ndev_notifier_unregister();
 	rtw_inetaddr_notifier_unregister();
+	rtw_usb_io_records_deinit();
 
 	RTW_PRINT("module exit success\n");
 
 	rtw_mstat_dump(RTW_DBGDUMP);
-
-#if (defined(CONFIG_RTKM) && defined(CONFIG_RTKM_BUILT_IN))
-	rtkm_prealloc_destroy();
-#elif (defined(CONFIG_RTKM) && defined(CONFIG_RTKM_STANDALONE))
-	rtkm_dump_mstatus(RTW_DBGDUMP);
-#endif /* CONFIG_RTKM */
 }
 
 module_init(rtw_drv_entry);

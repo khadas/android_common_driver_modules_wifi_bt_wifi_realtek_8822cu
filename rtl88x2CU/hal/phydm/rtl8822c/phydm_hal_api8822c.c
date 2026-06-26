@@ -1618,6 +1618,40 @@ void phydm_set_dis_dpd_by_rate_8822c(struct dm_struct *dm, u16 bitmask)
 }
 
 __odm_func__
+void phydm_set_agc_table_8822c(struct dm_struct *dm, boolean bt_is_linked, u8 iso_table_idx)
+{
+	u32 rf_reg18 = 0;
+	u8 central_ch = 0;
+	u8 rfe_type = dm->rfe_type;
+
+	if (iso_table_idx >= 10)
+		return;
+
+	rf_reg18 = config_phydm_read_rf_reg_8822c(dm, RF_PATH_A, RF_0x18,
+						  RFREG_MASK);
+	central_ch = (u8)(rf_reg18 & 0xff);
+
+	dm->bt_is_linked = bt_is_linked;
+	dm->bt_iso_tbl_idx = iso_table_idx;
+
+	if (central_ch <= 14) {
+		if (dm->bt_is_linked && !(rfe_type & 0x1)) {
+			phydm_ofdm_agc_tab_sel_8822c(dm, iso_table_idx);
+		} else {
+			if (*dm->band_width == CHANNEL_WIDTH_20)
+				phydm_ofdm_agc_tab_sel_8822c(dm, OFDM_2G_BW20_8822C);
+			else
+				phydm_ofdm_agc_tab_sel_8822c(dm, OFDM_2G_BW40_8822C);
+		}
+
+		if (*dm->band_width == CHANNEL_WIDTH_20)
+			phydm_cck_agc_tab_sel_8822c(dm, CCK_BW20_8822C);
+		else
+			phydm_cck_agc_tab_sel_8822c(dm, CCK_BW40_8822C);
+	}
+}
+
+__odm_func__
 boolean
 config_phydm_switch_channel_8822c(struct dm_struct *dm, u8 central_ch)
 {
@@ -1705,13 +1739,7 @@ config_phydm_switch_channel_8822c(struct dm_struct *dm, u8 central_ch)
 	/* ==== [Set BB Reg] =================================================*/
 	/* 1. AGC table selection */
 	if (central_ch <= 14) {
-		if (*dm->band_width == CHANNEL_WIDTH_20) {
-			phydm_cck_agc_tab_sel_8822c(dm, CCK_BW20_8822C);
-			phydm_ofdm_agc_tab_sel_8822c(dm, OFDM_2G_BW20_8822C);
-		} else {
-			phydm_cck_agc_tab_sel_8822c(dm, CCK_BW40_8822C);
-			phydm_ofdm_agc_tab_sel_8822c(dm, OFDM_2G_BW40_8822C);
-		}
+		phydm_set_agc_table_8822c(dm, dm->bt_is_linked, dm->bt_iso_tbl_idx);
 	} else if (central_ch >= 36 && central_ch <= 64) {
 		phydm_ofdm_agc_tab_sel_8822c(dm, OFDM_5G_LOW_BAND_8822C);
 	} else if ((central_ch >= 100) && (central_ch <= 144)) {
@@ -1889,8 +1917,7 @@ config_phydm_switch_bandwidth_8822c(struct dm_struct *dm, u8 pri_ch,
 		odm_set_bb_reg(dm, R_0x88c, 0xf000, 0x1);
 
 		if (*dm->band_type == ODM_BAND_2_4G) {
-			phydm_cck_agc_tab_sel_8822c(dm, CCK_BW20_8822C);
-			phydm_ofdm_agc_tab_sel_8822c(dm, OFDM_2G_BW20_8822C);
+			phydm_set_agc_table_8822c(dm, dm->bt_is_linked, dm->bt_iso_tbl_idx);
 		}
 		break;
 	case CHANNEL_WIDTH_40:
@@ -1929,9 +1956,7 @@ config_phydm_switch_bandwidth_8822c(struct dm_struct *dm, u8 pri_ch,
 		odm_set_bb_reg(dm, R_0x88c, 0xf000, 0x1);
 
 		if (*dm->band_type == ODM_BAND_2_4G) {
-			/*CCK*/
-			phydm_cck_agc_tab_sel_8822c(dm, CCK_BW40_8822C);
-			phydm_ofdm_agc_tab_sel_8822c(dm, OFDM_2G_BW40_8822C);
+			phydm_set_agc_table_8822c(dm, dm->bt_is_linked, dm->bt_iso_tbl_idx);
 		}
 
 		/*Set nbi wa para*/
@@ -2209,6 +2234,8 @@ config_phydm_parameter_init_8822c(struct dm_struct *dm,
 				  enum odm_parameter_init type)
 {
 	PHYDM_DBG(dm, ODM_PHY_CONFIG, "%s ======>\n", __func__);
+
+	dm->bt_is_linked = false;
 
 	phydm_cck_gi_bound_8822c(dm);
 	phydm_cck_pd_init_8822c(dm);

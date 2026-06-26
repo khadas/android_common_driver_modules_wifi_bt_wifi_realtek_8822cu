@@ -51,6 +51,9 @@ sint	_rtw_init_mlme_priv(_adapter *padapter)
 #ifdef CONFIG_RTW_MULTI_AP
 	struct unassoc_sta_info *unassoc_sta;
 #endif
+#ifdef CONFIG_LAYER2_ROAMING
+	char str[8];
+#endif
 
 
 	/* We don't need to memset padapter->XXX to zero, because adapter is allocated by rtw_zvmalloc(). */
@@ -70,7 +73,6 @@ sint	_rtw_init_mlme_priv(_adapter *padapter)
 	pmlmepriv->pscanned = NULL;
 	init_fwstate(pmlmepriv, WIFI_STATION_STATE);
 	pmlmepriv->cur_network.network.InfrastructureMode = Ndis802_11AutoUnknown;
-	pmlmepriv->scan_mode = SCAN_ACTIVE; /* 1: active, 0: pasive. Maybe someday we should rename this varable to "active_mode" (Jeff) */
 
 	_rtw_spinlock_init(&(pmlmepriv->lock));
 	_rtw_init_queue(&(pmlmepriv->free_bss_pool));
@@ -163,6 +165,11 @@ sint	_rtw_init_mlme_priv(_adapter *padapter)
 	pmlmepriv->roam_rssi_threshold = RTW_ROAM_RSSI_THRESHOLD;
 	pmlmepriv->need_to_roam = _FALSE;
 	pmlmepriv->last_roaming = rtw_get_current_time();
+
+	sprintf(str,"%d", CONFIG_ROAM_SCAN_ORDER);
+	for (i = 0; i < sizeof(pmlmepriv->roam_scan_order); i++)
+		pmlmepriv->roam_scan_order[i] =
+			(str[i]=='2')?BAND_ON_24G:(str[i]=='5')?BAND_ON_5G:BAND_MAX;
 #endif /* CONFIG_LAYER2_ROAMING */
 
 #if defined(CONFIG_IOCTL_CFG80211) && defined(CONFIG_RTW_80211R)
@@ -213,9 +220,6 @@ void rtw_free_mlme_priv_ie_data(struct mlme_priv *pmlmepriv)
 	rtw_buf_free(&pmlmepriv->assoc_rsp, &pmlmepriv->assoc_rsp_len);
 
 #if defined(CONFIG_AP_MODE) && defined (CONFIG_NATIVEAP_MLME)
-	rtw_buf_free(&pmlmepriv->beacon_head_ie, &pmlmepriv->beacon_head_ie_len);
-	rtw_buf_free(&pmlmepriv->beacon_tail_ie, &pmlmepriv->beacon_tail_ie_len);
-
 	rtw_buf_free(&pmlmepriv->wps_beacon_ie, &pmlmepriv->wps_beacon_ie_len);
 	rtw_buf_free(&pmlmepriv->wps_probe_req_ie, &pmlmepriv->wps_probe_req_ie_len);
 	rtw_buf_free(&pmlmepriv->wps_probe_resp_ie, &pmlmepriv->wps_probe_resp_ie_len);
@@ -1039,7 +1043,8 @@ Caller must hold pmlmepriv->lock first.
 
 
 */
-bool rtw_update_scanned_network(_adapter *adapter, WLAN_BSSID_EX *target)
+static bool rtw_update_scanned_network(_adapter *adapter, WLAN_BSSID_EX *target,
+	struct wlan_network **ppnetwork)
 {
 	_irqL irqL;
 	_list	*plist, *phead;
@@ -1264,12 +1269,11 @@ unlock_scan_queue:
 	)
 		rtw_chk_candidate_peer_notify(adapter, pnetwork);
 #endif
-
+	*ppnetwork = pnetwork;
 	return update_ie;
 }
 
-void rtw_add_network(_adapter *adapter, WLAN_BSSID_EX *pnetwork);
-void rtw_add_network(_adapter *adapter, WLAN_BSSID_EX *pnetwork)
+void rtw_add_network(_adapter *adapter, WLAN_BSSID_EX *bss, struct wlan_network **pnetwork)
 {
 	bool update_ie;
 	/* _queue	*queue	= &(pmlmepriv->scanned_queue); */
@@ -1278,44 +1282,60 @@ void rtw_add_network(_adapter *adapter, WLAN_BSSID_EX *pnetwork)
 
 #if defined(CONFIG_P2P) && defined(CONFIG_P2P_REMOVE_GROUP_INFO)
 	if (adapter->registrypriv.wifi_spec == 0)
-		rtw_bss_ex_del_p2p_attr(pnetwork, P2P_ATTR_GROUP_INFO);
+		rtw_bss_ex_del_p2p_attr(bss, P2P_ATTR_GROUP_INFO);
 #endif
 	if (!hal_chk_wl_func(adapter, WL_FUNC_MIRACAST))
-		rtw_bss_ex_del_wfd_ie(pnetwork);
+		rtw_bss_ex_del_wfd_ie(bss);
 	/* Wi-Fi driver will update the current network if the scan result of the connected AP be updated by scan. */
-	update_ie = rtw_update_scanned_network(adapter, pnetwork);
+	update_ie = rtw_update_scanned_network(adapter, bss, pnetwork);
 
 	if (update_ie)
-		update_current_network(adapter, pnetwork);
+		update_current_network(adapter, bss);
 
 	/* _exit_critical_bh(&queue->lock, &irqL); */
-
 }
 
 void dump_scanned_queue(void *sel, _adapter *adapter)
 {
-#ifdef CONFIG_80211D
-#define SURVEY_INFO_TITLE_FMT_80211D " %-8s"
-#define SURVEY_INFO_VALUE_FMT_80211D " %c   "ALPHA2_FMT" %u"
-#define SURVEY_INFO_TITLE_ARG_80211D , "alpha2"
-#define SURVEY_INFO_VALUE_ARG_80211D , rfctl->effected_cisr == &pnetwork->cisr ? '*' : ' ' \
-	, show_cisr && is_alpha(pnetwork->cisr.alpha2[0]) ? pnetwork->cisr.alpha2[0] : '-' \
-	, show_cisr && is_alpha(pnetwork->cisr.alpha2[1]) ? pnetwork->cisr.alpha2[1] : '-' \
-	, show_cisr ? pnetwork->cisr.status : COUNTRY_IE_SLAVE_NOCOUNTRY
+#define DUMP_SURVEY_INFO_80211D (1 && defined(CONFIG_80211D))
+
+#if DUMP_SURVEY_INFO_80211D
+#define DUMP_SURVEY_INFO_80211D_6G (1 && CONFIG_IEEE80211_BAND_6GHZ)
+
+#if DUMP_SURVEY_INFO_80211D_6G
+#define SURVEY_INFO_TITLE_FMT_80211D_6G " %-1s %-1s"
+#define SURVEY_INFO_TITLE_ARG_80211D_6G , "e", "6"
+#define SURVEY_INFO_VALUE_FMT_80211D_6G " %c %c"
+#define SURVEY_INFO_VALUE_ARG_80211D_6G	, show_cisr ? rtw_env_char(pnetwork->cisr.env) : ' ' \
+	, (show_cisr && pnetwork->cisr.reg_info < CIS_6G_REG_RSVD) ? '0' + pnetwork->cisr.reg_info : '-'
+#else
+#define SURVEY_INFO_TITLE_FMT_80211D_6G ""
+#define SURVEY_INFO_TITLE_ARG_80211D_6G
+#define SURVEY_INFO_VALUE_FMT_80211D_6G ""
+#define SURVEY_INFO_VALUE_ARG_80211D_6G
+#endif /* DUMP_SURVEY_INFO_80211D_6G */
+
+#define SURVEY_INFO_TITLE_FMT_80211D " %-2s"SURVEY_INFO_TITLE_FMT_80211D_6G
+#define SURVEY_INFO_TITLE_ARG_80211D , "cc"SURVEY_INFO_TITLE_ARG_80211D_6G
+#define SURVEY_INFO_VALUE_FMT_80211D " "ALPHA2_FMT""SURVEY_INFO_VALUE_FMT_80211D_6G
+#define SURVEY_INFO_VALUE_ARG_80211D \
+	, show_cisr && is_alpha(pnetwork->cisr.country_str[0]) ? pnetwork->cisr.country_str[0] : '-' \
+	, show_cisr && is_alpha(pnetwork->cisr.country_str[1]) ? pnetwork->cisr.country_str[1] : '-' \
+	SURVEY_INFO_VALUE_ARG_80211D_6G
 #else
 #define SURVEY_INFO_TITLE_FMT_80211D ""
-#define SURVEY_INFO_VALUE_FMT_80211D ""
 #define SURVEY_INFO_TITLE_ARG_80211D
+#define SURVEY_INFO_VALUE_FMT_80211D ""
 #define SURVEY_INFO_VALUE_ARG_80211D
-#endif
+#endif /* DUMP_SURVEY_INFO_80211D */
 
-#ifdef CONFIG_80211D
 	struct rf_ctl_t *rfctl = adapter_to_rfctl(adapter);
-	bool show_cisr = rfctl->cis_enabled && (rfctl->cis_flags & CISF_ENV_BSS);
-#endif
 	struct mlme_priv *mlme = &adapter->mlmepriv;
 	_queue *queue = &mlme->scanned_queue;
 	struct wlan_network *pnetwork = NULL;
+	bool opch_deny, regu_deny;
+	enum network_opch_status opch_deny_rsn;
+	enum country_ie_slave_status regu_deny_rsn;
 	_list *plist, *phead;
 	s32 notify_signal;
 	s16 notify_noise = 0;
@@ -1328,12 +1348,14 @@ void dump_scanned_queue(void *sel, _adapter *adapter)
 	u32 wpsielen = 0;
 	u32 akm;
 	u8 mfp_opt;
+	bool show_cisr = false;
 #ifdef CONFIG_RTW_MESH
 	const char *ssid_title_str = "ssid/mesh_id";
 #else
 	const char *ssid_title_str = "ssid";
 #endif
 	u8 rsni = 255;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	flag_str = rtw_zmalloc(64);
 	if (!flag_str)
@@ -1341,12 +1363,16 @@ void dump_scanned_queue(void *sel, _adapter *adapter)
 
 	RTW_PRINT_SEL(sel, "%-5s %-17s %-4s %-3s %-4s %-4s %-5s %-4s"
 		SURVEY_INFO_TITLE_FMT_80211D
-		" %-5s %-32s %s\n"
+		" %-6s %-5s %-32s %s\n"
 		, "index", "bssid", "band", "ch", "RSSI", "SdBm", "Noise", "rsni"
 		SURVEY_INFO_TITLE_ARG_80211D
-		, "age", "flag", ssid_title_str);
+		, "status", "age", "flag", ssid_title_str);
 
 	_rtw_spinlock_bh(&queue->lock);
+
+#ifdef CONFIG_80211D
+	show_cisr = rfctl->collect_network_cisr;
+#endif
 
 	phead = get_list_head(queue);
 	plist = get_next(phead);
@@ -1388,6 +1414,9 @@ void dump_scanned_queue(void *sel, _adapter *adapter)
 #ifdef CONFIG_P2P
 		ie_p2p = rtw_get_p2p_ie(&pnetwork->network.IEs[12], pnetwork->network.IELength - 12, NULL, &ielen);
 #endif
+		regu_deny = !rtw_network_chk_regu_ies_rsn(rfctl, pnetwork, &regu_deny_rsn);
+		opch_deny = !rtw_network_chk_opch_status_rsn(rfctl, pnetwork, &opch_deny_rsn);
+
 		sprintf(flag_str, "%s%s%s%s%s%s%s%s%s",
 			(ie_wpa) ? "[WPA]" : "",
 			(ie_wpa2) ? "[WPA2]" : "",
@@ -1401,11 +1430,11 @@ void dump_scanned_queue(void *sel, _adapter *adapter)
 			(ie_cap & BIT(0)) ? "[ESS]" : "",
 			(ie_p2p) ? "[P2P]" : "");
 
-		RTW_PRINT_SEL(sel, "%5d "MAC_FMT" %4s %3d %4d %4d %5d %4d"
+		RTW_PRINT_SEL(sel, "%5d %s %4s %3d %4d %4d %5d %4d"
 			SURVEY_INFO_VALUE_FMT_80211D
-			" %5d %-32s %s\n"
+			"   %u %u%c %5d %-32s %s\n"
 			, ++index
-			, MAC_ARG(pnetwork->network.MacAddress)
+			, get_macaddr_str(mac_addr_str, sel, pnetwork->network.MacAddress)
 			, band_str(BSS_EX_OP_BAND(&pnetwork->network))
 			, BSS_EX_OP_CH(&pnetwork->network)
 			, (int)pnetwork->network.Rssi
@@ -1413,6 +1442,8 @@ void dump_scanned_queue(void *sel, _adapter *adapter)
 			, notify_noise
 			, rsni
 			SURVEY_INFO_VALUE_ARG_80211D
+			, show_cisr ? regu_deny_rsn : COUNTRY_IE_SLAVE_NOCOUNTRY
+			, opch_deny_rsn, (opch_deny || regu_deny) ? 'x' : ' '
 			, rtw_get_passing_time_ms(pnetwork->last_scanned)
 			, flag_str
 			, pnetwork->network.InfrastructureMode == Ndis802_11_mesh ? pnetwork->network.mesh_id.Ssid : pnetwork->network.Ssid.Ssid
@@ -1473,6 +1504,7 @@ void dump_unassoc_sta(void *sel, _adapter *adapter)
 	struct unassoc_sta_info **unassoc_sta_arr;
 	struct unassoc_sta_info *unassoc_sta;
 	u16 i, unassoc_sta_cnt = 0;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	adapter = GET_PRIMARY_ADAPTER(adapter);
 	mlmepriv = &(adapter->mlmepriv);
@@ -1512,9 +1544,9 @@ void dump_unassoc_sta(void *sel, _adapter *adapter)
 
 		measure_delta_time = rtw_systime_to_ms(rtw_get_current_time() - unassoc_sta->time);
 
-		RTW_PRINT_SEL(sel, "%c "MAC_FMT" %18u %6d\n"
+		RTW_PRINT_SEL(sel, "%c %s %18u %6d\n"
 			, unassoc_sta->interested ? '*' : ' '
-			, MAC_ARG(unassoc_sta->addr), measure_delta_time, unassoc_sta->recv_signal_power);
+			, get_macaddr_str(mac_addr_str, sel, unassoc_sta->addr), measure_delta_time, unassoc_sta->recv_signal_power);
 	}
 
 	rtw_vmfree(unassoc_sta_arr, mlmepriv->max_unassoc_sta_cnt * sizeof(struct unassoc_sta_info *));
@@ -1941,12 +1973,13 @@ void rtw_survey_event_callback(_adapter	*adapter, u8 *pbuf)
 	_irqL  irqL;
 	u32 len;
 	u8 val8;
-	WLAN_BSSID_EX *pnetwork;
-	struct	mlme_priv	*pmlmepriv = &(adapter->mlmepriv);
+	WLAN_BSSID_EX *bss;
+	struct wlan_network *pnetwork = NULL;
+	struct mlme_priv *pmlmepriv = &(adapter->mlmepriv);
 
-	pnetwork = (WLAN_BSSID_EX *)pbuf;
+	bss = (WLAN_BSSID_EX *)pbuf;
 
-	len = get_WLAN_BSSID_EX_sz(pnetwork);
+	len = get_WLAN_BSSID_EX_sz(bss);
 	if (len > (sizeof(WLAN_BSSID_EX))) {
 		return;
 	}
@@ -1957,30 +1990,22 @@ void rtw_survey_event_callback(_adapter	*adapter, u8 *pbuf)
 
 	/* use TSF if no free run counter */
 	if (val8==0)
-		pnetwork->PhyInfo.free_cnt = (u32)rtw_hal_get_tsftr_by_port(
+		bss->PhyInfo.free_cnt = (u32)rtw_hal_get_tsftr_by_port(
 			adapter, rtw_hal_get_port(adapter));
 #endif
-
-	if (pnetwork->InfrastructureMode == Ndis802_11Infrastructure) {
-		if (MLME_IS_SCAN(adapter)) {
-			adapter->mlmeextpriv.sitesurvey_res.activate_ch_cnt
-				+= rtw_process_beacon_hint(adapter_to_rfctl(adapter), pnetwork);
-		}
-	}
-
 	_enter_critical_bh(&pmlmepriv->lock, &irqL);
 
 	/* update IBSS_network 's timestamp */
 	if ((check_fwstate(pmlmepriv, WIFI_ADHOC_MASTER_STATE)) == _TRUE) {
-		if (_rtw_memcmp(&(pmlmepriv->cur_network.network.MacAddress), pnetwork->MacAddress, ETH_ALEN)) {
+		if (_rtw_memcmp(&(pmlmepriv->cur_network.network.MacAddress), bss->MacAddress, ETH_ALEN)) {
 			struct wlan_network *ibss_wlan = NULL;
 			_irqL	irqL;
 
-			_rtw_memcpy(pmlmepriv->cur_network.network.IEs, pnetwork->IEs, 8);
+			_rtw_memcpy(pmlmepriv->cur_network.network.IEs, bss->IEs, 8);
 			_enter_critical_bh(&(pmlmepriv->scanned_queue.lock), &irqL);
-			ibss_wlan = _rtw_find_network(&pmlmepriv->scanned_queue,  pnetwork->MacAddress);
+			ibss_wlan = _rtw_find_network(&pmlmepriv->scanned_queue,  bss->MacAddress);
 			if (ibss_wlan) {
-				_rtw_memcpy(ibss_wlan->network.IEs , pnetwork->IEs, 8);
+				_rtw_memcpy(ibss_wlan->network.IEs , bss->IEs, 8);
 				_exit_critical_bh(&(pmlmepriv->scanned_queue.lock), &irqL);
 				goto exit;
 			}
@@ -1990,9 +2015,27 @@ void rtw_survey_event_callback(_adapter	*adapter, u8 *pbuf)
 
 	/* lock pmlmepriv->lock when you accessing network_q */
 	if ((check_fwstate(pmlmepriv, WIFI_UNDER_LINKING)) == _FALSE) {
-		if (pnetwork->Ssid.Ssid[0] == 0)
-			pnetwork->Ssid.SsidLength = 0;
-		rtw_add_network(adapter, pnetwork);
+
+		if (bss->Ssid.Ssid[0] == 0)
+			bss->Ssid.SsidLength = 0;
+
+		rtw_add_network(adapter, bss, &pnetwork);
+
+		if (pnetwork && MLME_IS_SCAN(adapter)
+			&& rtw_network_allow_beacon_hint(adapter_to_rfctl(adapter), pnetwork)
+		) {
+			rtw_beacon_hint_chbmp_set(&adapter->mlmeextpriv.sitesurvey_res.bcn_hint_chbmp
+				, BSS_EX_OP_BAND(bss), BSS_EX_OP_CH(bss));
+		}
+#ifdef CONFIG_LAYER2_ROAMING
+		if (rtw_chk_roam_flags(adapter, RTW_ROAM_QUICK_SCAN) && pmlmepriv->need_to_roam &&
+			pnetwork && (pnetwork != pmlmepriv->cur_network_scanned)) {
+			if (rtw_check_roaming_candidate(pmlmepriv, &pmlmepriv->roam_scan_candidate, pnetwork)) {
+				RTW_INFO("%s() found a roaming candidate. abort scan\n", __func__);
+				rtw_scan_abort_no_wait(adapter);
+			}
+		}
+#endif
 	}
 
 exit:
@@ -2100,7 +2143,7 @@ void rtw_surveydone_event_callback(_adapter	*adapter, u8 *pbuf)
 						goto alloc_fail;
 					}
 
-					rtw_init_sitesurvey_parm(adapter, scan_parm);
+					rtw_init_sitesurvey_parm(scan_parm);
 					_rtw_memcpy(&(scan_parm->ssid[0]), &pmlmepriv->assoc_ssid, sizeof(NDIS_802_11_SSID));
 					scan_parm->ssid_num = 1;
 
@@ -2110,7 +2153,9 @@ void rtw_surveydone_event_callback(_adapter	*adapter, u8 *pbuf)
 						|| _SUCCESS != rtw_sitesurvey_cmd(adapter, scan_parm)
 					   ) {
 						rtw_set_to_roam(adapter, 0);
+
 						rtw_free_assoc_resources(adapter, _TRUE);
+
 						rtw_indicate_disconnect(adapter, 0, _FALSE);
 					} else
 						pmlmepriv->to_join = _TRUE;
@@ -2125,11 +2170,15 @@ alloc_fail:
 	} else {
 		if (rtw_chk_roam_flags(adapter, RTW_ROAM_ACTIVE)
 		#if (defined(CONFIG_RTW_WNM) && defined(CONFIG_RTW_80211R))
-			|| rtw_ft_chk_flags((adapter), RTW_FT_BTM_ROAM)
+			|| adapter->mlmepriv.need_to_roam == _TRUE
 		#endif
 		) {
 			if (check_fwstate(pmlmepriv, WIFI_STATION_STATE)
-			    && check_fwstate(pmlmepriv, WIFI_ASOC_STATE)) {
+			    && check_fwstate(pmlmepriv, WIFI_ASOC_STATE)
+			#ifdef CONFIG_LAYER2_ROAMING
+			    && pmlmepriv->need_to_roam == _TRUE
+			#endif
+			) {
 				if (rtw_select_roaming_candidate(pmlmepriv) == _SUCCESS) {
 			#if defined(CONFIG_IOCTL_CFG80211) && defined(CONFIG_RTW_80211R)
 					rtw_ft_start_roam(adapter,
@@ -2177,13 +2226,12 @@ alloc_fail:
 	rtw_cfg80211_indicate_scan_done_for_buddy(adapter, _FALSE);
 #endif
 
-	if (parm->activate_ch_cnt)
-		rtw_beacon_hint_ch_change_notifier(adapter_to_rfctl(adapter));
+	if (rtw_beacon_hint_chbmp_is_set(&parm->bcn_hint_chbmp))
+		rtw_beacon_hint_scan_done_hdl(adapter_to_rfctl(adapter), &parm->bcn_hint_chbmp);
 
 #ifdef CONFIG_80211D
-	if (adapter_to_rfctl(adapter)->cis_enabled
-		&& (adapter_to_rfctl(adapter)->cis_flags & CISF_ENV_BSS))
-		rtw_apply_scan_network_country_ie_cmd(adapter, RTW_CMDF_DIRECTLY);
+	if (parm->complete &&(parm->reason & RTW_AUTO_SCAN_REASON_CIS_ENV_BSS))
+		rtw_cis_scan_complete_hdl(adapter);
 #endif
 
 #ifdef CONFIG_RTW_MESH
@@ -2382,8 +2430,18 @@ void rtw_reset_rx_info(_adapter *adapter)
 	precvpriv->dbg_rx_ampdu_window_shift_cnt = 0;
 	precvpriv->dbg_rx_drop_count = 0;
 	precvpriv->dbg_rx_conflic_mac_addr_cnt = 0;
-	precvpriv->rtp_drop_count = 0;
 }
+
+#ifdef CONFIG_BCN_CNT
+void rtw_reset_bcn_cnt_info(_adapter *adapter)
+{
+	struct bcn_cnt_priv *bcn_cntpriv = &adapter->bcn_cntpriv;
+	if (bcn_cntpriv) {
+		bcn_cntpriv->bcn_tsf = 0;
+        bcn_cntpriv->bcn_ts = 0;
+	}
+}
+#endif
 
 /*
 *rtw_free_assoc_resources: the caller has to lock pmlmepriv->lock
@@ -2394,7 +2452,6 @@ void rtw_free_assoc_resources(_adapter *adapter, u8 lock_scanned_queue)
 	struct wlan_network *pwlan = NULL;
 	struct	mlme_priv *pmlmepriv = &adapter->mlmepriv;
 	struct wlan_network *tgt_network = &pmlmepriv->cur_network;
-
 
 #ifdef CONFIG_TDLS
 	struct tdls_info *ptdlsinfo = &adapter->tdlsinfo;
@@ -2414,7 +2471,7 @@ void rtw_free_assoc_resources(_adapter *adapter, u8 lock_scanned_queue)
 		rtw_reset_tdls_info(adapter);
 
 		if (ptdlsinfo->link_established == _TRUE)
-			rtw_tdls_cmd(adapter, NULL, TDLS_RS_RCR);
+			rtw_tdls_cmd(adapter, NULL, TDLS_RS_RCR, 0);
 #endif /* CONFIG_TDLS */
 
 		/* _enter_critical_bh(&(pstapriv->sta_hash_lock), &irqL); */
@@ -2585,6 +2642,7 @@ void rtw_indicate_disconnect(_adapter *padapter, u16 reason, u8 locally_generate
 
 		#ifdef CONFIG_LAYER2_ROAMING
 		pmlmepriv->roam_network = NULL;
+		pmlmepriv->roam_buf_pkt = _FALSE;
 		#endif
 
 		rtw_os_indicate_disconnect(padapter, reason, locally_generated);
@@ -2613,11 +2671,122 @@ void rtw_indicate_disconnect(_adapter *padapter, u16 reason, u8 locally_generate
 
 }
 
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+static u8 find_pno_ssid(struct mlme_priv *mlme, struct wlan_network *candidate)
+{
+	u8 find = _FALSE;
+	_adapter *adapter = container_of(mlme, _adapter, mlmepriv);
+	struct pwrctrl_priv *pwrctl = adapter_to_pwrctl(adapter);
+	struct rtw_chset *chset = adapter_to_chset(adapter);
+	u8 ch = candidate->network.Configuration.DSConfig;
+	u8 ssid_num = pwrctl->pnlo_info->ssid_num;
+	u8 index;
+
+	if (rtw_chset_search_ch(chset, ch) < 0)
+		goto exit;
+	if (rtw_chset_is_ch_non_ocp(chset, ch))
+		goto exit;
+	if (rtw_get_passing_time_ms(candidate->last_scanned) >=
+	    PNO_LAST_SCAN_EXP_TIME * 1000)
+		goto exit;
+
+	if (ssid_num > MAX_PNO_LIST_COUNT)
+		ssid_num = MAX_PNO_LIST_COUNT;
+
+	for (index = 0; index < ssid_num; index++) {
+		if (candidate->network.Ssid.SsidLength ==
+		    pwrctl->pno_ssid_list->node[index].SSID_len
+		    && _rtw_memcmp(candidate->network.Ssid.Ssid,
+				   pwrctl->pno_ssid_list->node[index].SSID,
+				   pwrctl->pno_ssid_list->node[index].SSID_len)) {
+			find = _TRUE;
+			break;
+		}
+	}
+
+	if (find) {
+		RTW_INFO("%s find PNO ssid: %s("MAC_FMT", ch%u) rssi:%d dBm\n",
+			 __func__,
+			 candidate->network.Ssid.Ssid,
+			 MAC_ARG(candidate->network.MacAddress),
+			 candidate->network.Configuration.DSConfig,
+			 (int)candidate->network.Rssi);
+	}
+
+exit:
+	return find;
+}
+
+static u8 pno_check_match_ssid_from_scan_queue(struct mlme_priv *pmlmepriv)
+{
+	_irqL irqL;
+	u8 find = _FALSE;
+	_list *phead;
+	_queue *queue = &(pmlmepriv->scanned_queue);
+	struct wlan_network *pnetwork = NULL;
+
+	_enter_critical_bh(&(queue->lock), &irqL);
+
+	phead = get_list_head(queue);
+	pmlmepriv->pscanned = get_next(phead);
+
+	while (!rtw_end_of_queue_search(phead, pmlmepriv->pscanned)) {
+		pnetwork = LIST_CONTAINOR(pmlmepriv->pscanned, struct wlan_network, list);
+		if (pnetwork == NULL)
+			break;
+
+		pmlmepriv->pscanned = get_next(pmlmepriv->pscanned);
+
+		if (0) {
+			RTW_INFO("%s("MAC_FMT", ch%u) rssi:%d\n"
+				 , pnetwork->network.Ssid.Ssid
+				 , MAC_ARG(pnetwork->network.MacAddress)
+				 , pnetwork->network.Configuration.DSConfig
+				 , (int)pnetwork->network.Rssi);
+		}
+
+		if (find_pno_ssid(pmlmepriv, pnetwork)) {
+			RTW_INFO("%s find!\n", __func__);
+			find = _TRUE;
+			break;
+		}
+	}
+exit:
+	_exit_critical_bh(&(queue->lock), &irqL);
+	if (!find)
+		RTW_INFO("[PNO] No ssid match in scan queue\n");
+	return find;
+}
+
+static void pno_scan_done(_adapter *padapter) {
+	struct pwrctrl_priv *pwrctl = adapter_to_pwrctl(padapter);
+	struct	mlme_priv *pmlmepriv = &(padapter->mlmepriv);
+
+	if (pwrctl->pno_inited && check_fwstate(pmlmepriv, WIFI_STATION_STATE)
+	    && !check_fwstate(pmlmepriv, WIFI_ASOC_STATE)
+	    && pno_check_match_ssid_from_scan_queue(pmlmepriv))
+	{
+		/* indicate wpa_supplicant schedule scan find ssid */
+		_enter_critical_bh(&pmlmepriv->lock, &irqL);
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
+		cfg80211_sched_scan_results(padapter->rtw_wdev->wiphy, 0);
+#else
+		cfg80211_sched_scan_results(padapter->rtw_wdev->wiphy);
+#endif
+		_exit_critical_bh(&pmlmepriv->lock, &irqL);
+	}
+}
+#endif /* CONFIG_PNO_DRV_SCHED_SCAN */
+
 inline void rtw_indicate_scan_done(_adapter *padapter, bool aborted)
 {
 	RTW_INFO(FUNC_ADPT_FMT"\n", FUNC_ADPT_ARG(padapter));
 
 	rtw_os_indicate_scan_done(padapter, aborted);
+
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	pno_scan_done(padapter);
+#endif
 
 #ifdef CONFIG_IPS
 	if (is_primary_adapter(padapter)
@@ -2642,7 +2811,8 @@ static u32 _rtw_wait_scan_done(_adapter *adapter, u8 abort, u32 timeout_ms)
 
 	start = rtw_get_current_time();
 
-	pmlmeext->scan_abort = abort;
+	if (abort)
+		pmlmeext->scan_abort = abort;
 
 	while (check_fwstate(pmlmepriv, WIFI_UNDER_SURVEY)
 	       && rtw_get_passing_time_ms(start) <= timeout_ms) {
@@ -2834,8 +3004,7 @@ static struct sta_info *rtw_joinbss_update_stainfo(_adapter *padapter, struct wl
 		/*	When doing the WPS, the wps_ie_len won't equal to 0 */
 		/*	And the Wi-Fi driver shouldn't allow the data packet to be tramsmitted. */
 		if (padapter->securitypriv.wps_ie_len != 0) {
-			if (!rtw_sec_chk_auth_type(padapter, MLME_AUTHTYPE_OPEN_SYSTEM))
-				psta->ieee8021x_blocked = _TRUE;
+			psta->ieee8021x_blocked = _TRUE;
 			padapter->securitypriv.wps_ie_len = 0;
 		}
 
@@ -3056,6 +3225,10 @@ void rtw_joinbss_event_prehandle(_adapter *adapter, u8 *pbuf, u16 status)
 			/* s4. indicate connect			 */
 			if (MLME_IS_STA(adapter) || MLME_IS_ADHOC(adapter)) {
 				pmlmepriv->cur_network_scanned = ptarget_wlan;
+#ifdef CONFIG_BCN_CNT
+				if (!rtw_mi_get_assoced_sta_num(adapter))
+					adapter->is_first_ld_sta = _TRUE;
+#endif
 				rtw_indicate_connect(adapter);
 			}
 
@@ -3073,6 +3246,9 @@ void rtw_joinbss_event_prehandle(_adapter *adapter, u8 *pbuf, u16 status)
 	} else if (pnetwork->join_res == -4) {
 		rtw_reset_securitypriv(adapter);
 		pmlmepriv->join_status = status;
+#ifdef CONFIG_LAYER2_ROAMING
+		dequeuq_roam_pkt(adapter, _TRUE);
+#endif
 		_set_timer(&pmlmepriv->assoc_timer, 1);
 
 		/* rtw_free_assoc_resources(adapter, _TRUE); */
@@ -3096,6 +3272,9 @@ void rtw_joinbss_event_prehandle(_adapter *adapter, u8 *pbuf, u16 status)
 			_clr_fwstate_(pmlmepriv, WIFI_UNDER_LINKING);
 			rtw_indicate_connect(adapter);
 		} else {
+#endif
+#ifdef CONFIG_LAYER2_ROAMING
+			dequeuq_roam_pkt(adapter, _TRUE);
 #endif
 			pmlmepriv->join_status = status;
 			_set_timer(&pmlmepriv->assoc_timer, 1);
@@ -3499,8 +3678,9 @@ void rtw_stadel_event_callback(_adapter *adapter, u8 *pbuf)
 		/*rtw_warn_on(1);*/
 	}
 
-	if (psta)
+	if (psta) {
 		rtw_wfd_st_switch(psta, 0);
+	}
 
 	if (MLME_IS_MESH(adapter)) {
 		rtw_free_stainfo(adapter, psta);
@@ -3571,6 +3751,7 @@ void rtw_stadel_event_callback(_adapter *adapter, u8 *pbuf)
 		rtw_free_uc_swdec_pending_queue(adapter);
 
 		rtw_free_assoc_resources(adapter, _TRUE);
+
 		rtw_free_mlme_priv_ie_data(pmlmepriv);
 
 		rtw_indicate_disconnect(adapter, *(u16 *)pstadel->rsvd, pstadel->locally_generated);
@@ -3625,6 +3806,7 @@ void rtw_stadel_event_callback(_adapter *adapter, u8 *pbuf)
 	}
 #endif /* CONFIG_AP_MODE */
 	_exit_critical_bh(&pmlmepriv->lock, &irqL2);
+
 exit:
 	#ifdef CONFIG_RTS_FULL_BW
 	rtw_set_rts_bw(adapter);
@@ -3674,6 +3856,15 @@ void rtw_join_timeout_handler(void *ctx)
 			rtw_dec_to_roam(adapter);
 			if (rtw_to_roam(adapter) != 0) { /* try another */
 				int do_join_r;
+
+				if (pmlmepriv->roam_network) {
+					RTW_INFO("remove bad candidate ("MAC_FMT")\n",
+						MAC_ARG(pmlmepriv->roam_network->network.MacAddress));
+					_enter_critical_bh(&pmlmepriv->scanned_queue.lock, &irqL);
+					_rtw_free_network(pmlmepriv, pmlmepriv->roam_network, _TRUE);
+					_exit_critical_bh(&pmlmepriv->scanned_queue.lock, &irqL);
+					pmlmepriv->roam_network = NULL;
+				}
 				RTW_INFO("%s try another roaming\n", __FUNCTION__);
 				do_join_r = rtw_do_join(adapter);
 				if (_SUCCESS != do_join_r) {
@@ -3688,6 +3879,9 @@ void rtw_join_timeout_handler(void *ctx)
 				rtw_ft_reset_status(adapter);
 #endif
 				rtw_indicate_disconnect(adapter, pmlmepriv->join_status, _FALSE);
+				pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+				pmlmeinfo->disconnect_code = DISCONNECTION_BY_DRIVER_DUE_TO_JOINBSS_TIMEOUT;
+				pmlmeinfo->wifi_reason_code = WLAN_REASON_UNSPECIFIED;
 				break;
 			}
 		}
@@ -3696,6 +3890,9 @@ void rtw_join_timeout_handler(void *ctx)
 #endif
 	{
 		rtw_indicate_disconnect(adapter, pmlmepriv->join_status, _FALSE);
+		pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+		pmlmeinfo->disconnect_code = DISCONNECTION_BY_DRIVER_DUE_TO_JOINBSS_TIMEOUT;
+		pmlmeinfo->wifi_reason_code = WLAN_REASON_UNSPECIFIED;
 		free_scanqueue(pmlmepriv);/* ??? */
 
 #ifdef CONFIG_IOCTL_CFG80211
@@ -3747,35 +3944,39 @@ void rtw_scan_timeout_handler(void *ctx)
 #endif
 }
 
-void rtw_mlme_reset_auto_scan_int(_adapter *adapter, u8 *reason)
+static void rtw_mlme_reset_auto_scan_int(_adapter *adapter, u8 *reason, u32 *scan_int_ms)
 {
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	struct pwrctrl_priv *pwrctl = adapter_to_pwrctl(adapter);
+	u8 pno_scan_interval = PNO_DF_SCAN_INTERVAL; /* sec */
+#endif
 #if defined(CONFIG_RTW_MESH) && defined(CONFIG_DFS_MASTER)
 #if CONFIG_RTW_MESH_OFFCH_CAND 
 	struct rf_ctl_t *rfctl = adapter_to_rfctl(adapter);
 #endif
 #endif
-	u8 u_ch;
-	u32 interval_ms = 0xffffffff; /* 0xffffffff: special value to make min() works well, also means no auto scan */
+	u32 interval_ms = U32_MAX; /* special value to make min() works well, also means no auto scan */
+#ifdef CONFIG_80211D
+	bool urgent;
+#endif
 
 	*reason = RTW_AUTO_SCAN_REASON_UNSPECIFIED;
-	rtw_mi_get_ch_setting_union(adapter, &u_ch, NULL, NULL);
 
 	if (hal_chk_bw_cap(adapter, BW_CAP_40M)
-		&& is_client_associated_to_ap(adapter) == _TRUE
-		&& u_ch >= 1 && u_ch <= 14
 		&& adapter->registrypriv.wifi_spec
-		/* TODO: AP Connected is 40MHz capability? */
+		&& is_client_associated_to_ap(adapter) == _TRUE
 	) {
-		interval_ms = rtw_min(interval_ms, 60 * 1000);
-		*reason |= RTW_AUTO_SCAN_REASON_2040_BSS;
+		if (ALINK_GET_BAND(GET_PRIMARY_LINK(adapter)) == BAND_ON_24G
+			/* TODO: AP Connected is 40MHz capability? */
+		) {
+			interval_ms = rtw_min(interval_ms, 60 * 1000);
+			*reason |= RTW_AUTO_SCAN_REASON_2040_BSS;
+		}
 	}
 
 #ifdef CONFIG_80211D
-	if (adapter_to_rfctl(adapter)->cis_enabled
-		&& (adapter_to_rfctl(adapter)->cis_flags & CISF_ENV_BSS)
-		&& adapter_to_rfctl(adapter)->cis_scan_int_ms
-	) {
-		interval_ms = rtw_min(interval_ms, adapter_to_rfctl(adapter)->cis_scan_int_ms);
+	if (rtw_cis_scan_needed(adapter_to_rfctl(adapter), &urgent)) {
+		interval_ms = rtw_min(interval_ms, urgent ? RTW_ASCAN_INT_URGENT : RTW_ASCAN_INT_ASAP);
 		*reason |= RTW_AUTO_SCAN_REASON_CIS_ENV_BSS;
 	}
 #endif
@@ -3794,26 +3995,52 @@ void rtw_mlme_reset_auto_scan_int(_adapter *adapter, u8 *reason)
 	#endif
 #endif /* CONFIG_RTW_MESH */
 
-	if (interval_ms == 0xffffffff)
-		interval_ms = 0;
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	if (!is_client_associated_to_ap(adapter)
+	    && pwrctl->pno_inited
+	    && is_primary_adapter(adapter)) {
+		*reason |= RTW_AUTO_SCAN_REASON_PNO;
+		if (pwrctl->pnlo_info->fast_scan_period != 0)
+			pno_scan_interval = pwrctl->pnlo_info->fast_scan_period;
+		interval_ms = rtw_min(interval_ms, pno_scan_interval * 1000);
+	}
+#endif
 
-	rtw_mlme_set_auto_scan_int(adapter, interval_ms);
-	return;
+	if (interval_ms == U32_MAX)
+		interval_ms = RTW_ASCAN_INT_NONE;
+
+	*scan_int_ms = interval_ms;
 }
 
-void rtw_drv_scan_by_self(_adapter *padapter, u8 reason)
+static void rtw_auto_scan_ch_list_set_flags(struct sitesurvey_parm *parm, u8 band_bmp, u8 flags)
 {
+	int i;
+
+	for (i = 0; i < parm->ch_num; i++) {
+		if (BIT(rtw_get_band_type(parm->ch[i].hw_value)) & band_bmp)
+			parm->ch[i].flags = flags;
+	}
+
+}
+
+u8 rtw_drv_scan_by_self(_adapter *padapter, u8 reason, bool urgent)
+{
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	struct pwrctrl_priv *pwrctl = adapter_to_pwrctl(padapter);
+#endif
 	struct sitesurvey_parm *parm = NULL;
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
 	int i;
-#if 1
-	u8 ssc_chk;
+	u8 ssc_chk, rtn = _FALSE;
 
-	parm = (struct sitesurvey_parm *)rtw_zmalloc(sizeof(struct sitesurvey_parm));
-	if (!parm)
+	if (!rtw_is_adapter_up(padapter))
 		goto exit;
+
 	ssc_chk = rtw_sitesurvey_condition_check(padapter, _FALSE);
-	if( ssc_chk == SS_DENY_BUSY_TRAFFIC) {
+	if (ssc_chk == SS_DENY_BUSY_TRAFFIC) {
+		if (urgent)
+			; /* auto scan by urgent case, ignore busy traffic */
+		else
 		#ifdef CONFIG_LAYER2_ROAMING
 		if (rtw_chk_roam_flags(padapter, RTW_ROAM_ACTIVE) && pmlmepriv->need_to_roam == _TRUE)
 			RTW_INFO(FUNC_ADPT_FMT" need to roam, don't care BusyTraffic\n", FUNC_ADPT_ARG(padapter));
@@ -3827,81 +4054,81 @@ void rtw_drv_scan_by_self(_adapter *padapter, u8 reason)
 	else if (ssc_chk != SS_ALLOW)
 		goto exit;
 
-	if (!rtw_is_adapter_up(padapter))
-		goto exit;
-#else
-	if (rtw_is_scan_deny(padapter))
+	parm = rtw_malloc(sizeof(*parm));
+	if (!parm)
 		goto exit;
 
-	if (!rtw_is_adapter_up(padapter))
-		goto exit;
-
-	if (rtw_mi_busy_traffic_check(padapter)) {
-#ifdef CONFIG_LAYER2_ROAMING
-		if (rtw_chk_roam_flags(padapter, RTW_ROAM_ACTIVE) && pmlmepriv->need_to_roam == _TRUE) {
-			RTW_INFO("need to roam, don't care BusyTraffic\n");
-		} else
-#endif
-		{
-			RTW_INFO(FUNC_ADPT_FMT" exit BusyTraffic\n", FUNC_ADPT_ARG(padapter));
-			goto exit;
-		}
-	}
-	if (check_fwstate(pmlmepriv, WIFI_AP_STATE) && check_fwstate(pmlmepriv, WIFI_UNDER_WPS)) {
-		RTW_INFO(FUNC_ADPT_FMT" WIFI_AP_STATE && WIFI_UNDER_WPS\n", FUNC_ADPT_ARG(padapter));
-		goto exit;
-	}
-	if (check_fwstate(pmlmepriv, (WIFI_UNDER_SURVEY | WIFI_UNDER_LINKING)) == _TRUE) {
-		RTW_INFO(FUNC_ADPT_FMT" WIFI_UNDER_SURVEY|WIFI_UNDER_LINKING\n", FUNC_ADPT_ARG(padapter));
-		goto exit;
-	}
-
-#ifdef CONFIG_CONCURRENT_MODE
-	if (rtw_mi_buddy_check_fwstate(padapter, (WIFI_UNDER_SURVEY | WIFI_UNDER_LINKING | WIFI_UNDER_WPS))) {
-		RTW_INFO(FUNC_ADPT_FMT", but buddy_intf is under scanning or linking or wps_phase\n", FUNC_ADPT_ARG(padapter));
-		goto exit;
-	}
-#endif
-#endif
+	rtw_init_sitesurvey_parm(parm);
+	parm->reason = reason;
 
 	RTW_INFO(FUNC_ADPT_FMT" reason:0x%02x\n", FUNC_ADPT_ARG(padapter), reason);
 
-	/* only for 20/40 BSS */
-	if (reason == RTW_AUTO_SCAN_REASON_2040_BSS) {
-		rtw_init_sitesurvey_parm(padapter, parm);
-		for (i=0;i<14;i++) {
-			parm->ch[i].hw_value = i + 1;
-			parm->ch[i].flags = RTW_IEEE80211_CHAN_PASSIVE_SCAN;
-		}
-		parm->ch_num = 14;
-		rtw_set_802_11_bssid_list_scan(padapter, parm);
-		goto exit;
-	}
-
 #if defined(CONFIG_RTW_WNM) || defined(CONFIG_RTW_80211K)
-	if ((reason == RTW_AUTO_SCAN_REASON_ROAM)
-		&& (rtw_roam_nb_scan_list_set(padapter, parm)))
-		goto exit;
+	if ((reason == RTW_AUTO_SCAN_REASON_ROAM) ||
+		(reason == RTW_AUTO_SCAN_REASON_ROAM_ACTIVE)) {
+		if (pmlmepriv->cur_network_scanned) {
+			_rtw_memcpy(&parm->ssid[0], &pmlmepriv->cur_network_scanned->network.Ssid,
+				sizeof(struct _NDIS_802_11_SSID));
+			parm->ssid_num = 1;
+		}
+
+		rtn = rtw_roam_nb_scan_list_set(padapter, parm);
+		if (rtn == _SUCCESS)
+			goto exit;
+		goto scan;
+	}
 #endif
 
-	rtw_init_sitesurvey_parm(padapter, parm);
-	parm->reason = reason;
-	rtw_set_802_11_bssid_list_scan(padapter, parm);
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	if (reason == RTW_AUTO_SCAN_REASON_PNO) {
+		/* parsing request ssids, n_ssids */
+		for (i = 0; i < pwrctl->pnlo_info->hidden_ssid_num; i++) {
+			_rtw_memcpy(parm->ssid[i].Ssid,
+				    pwrctl->pno_ssid_list->node[i].SSID,
+				    pwrctl->pnlo_info->ssid_length[i]);
+			parm->ssid[i].SsidLength = pwrctl->pnlo_info->ssid_length[i];
+		}
+		parm->ssid_num = i;
+		goto scan;
+	}
+#endif
+	/*
+	* reasons below can merge scan
+	* init channels of all band disabled
+	*/
+	rtw_auto_scan_ch_list_init(parm, 0xFF, RTW_IEEE80211_CHAN_DISABLED);
+
+	if (reason & RTW_AUTO_SCAN_REASON_2040_BSS) {
+		rtw_auto_scan_ch_list_set_flags(parm, BIT(BAND_ON_24G)
+			, RTW_IEEE80211_CHAN_PASSIVE_SCAN);
+	}
+
+#ifdef CONFIG_80211D
+	if (reason & RTW_AUTO_SCAN_REASON_CIS_ENV_BSS) {
+		rtw_auto_scan_ch_list_set_flags(parm
+			, adapter_to_rfctl(padapter)->cis_scan_band_bmp
+			, RTW_IEEE80211_CHAN_PASSIVE_SCAN);
+	}
+#endif
+
+scan:
+	rtn = rtw_set_802_11_bssid_list_scan(padapter, parm);
 exit:
 	if (parm)
 		rtw_mfree(parm, sizeof(struct sitesurvey_parm));
-	return;
+	return rtn;
 }
 
 static void rtw_auto_scan_handler(_adapter *padapter)
 {
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
 	u8 reason = RTW_AUTO_SCAN_REASON_UNSPECIFIED;
+	u32 scan_int_ms;
 #ifdef CONFIG_LAYER2_ROAMING
 	struct recv_priv	*precvpriv = &padapter->recvpriv;
 #endif
 
-	rtw_mlme_reset_auto_scan_int(padapter, &reason);
+	rtw_mlme_reset_auto_scan_int(padapter, &reason, &scan_int_ms);
 
 #ifdef CONFIG_P2P
 	if (!rtw_p2p_chk_state(&padapter->wdinfo, P2P_STATE_NONE))
@@ -3916,28 +4143,27 @@ static void rtw_auto_scan_handler(_adapter *padapter)
 #ifdef CONFIG_LAYER2_ROAMING
 	if (is_client_associated_to_ap(padapter) &&
 		rtw_chk_roam_flags(padapter, RTW_ROAM_ACTIVE)) {
-		RTW_INFO("signal_strength_data.avg_val = %d\n", precvpriv->signal_strength_data.avg_val);
-		if (precvpriv->signal_strength_data.avg_val < pmlmepriv->roam_rssi_threshold) {
+		RTW_INFO("signal_strength = %d\n", precvpriv->beacon_strength);
+		if (precvpriv->beacon_strength < pmlmepriv->roam_rssi_threshold) {
 			pmlmepriv->need_to_roam = _TRUE;
 			if (rtw_get_passing_time_ms(pmlmepriv->last_roaming) >= pmlmepriv->roam_scan_int*2000) {
-#ifdef CONFIG_RTW_80211K
-				rtw_roam_nb_discover(padapter, _FALSE);
-#endif
 				reason = RTW_AUTO_SCAN_REASON_ROAM_ACTIVE;
-				pmlmepriv->last_roaming = rtw_get_current_time();
-				goto do_scan;
+				if (rtw_drv_scan_by_self(padapter, reason, false))
+					pmlmepriv->last_roaming = rtw_get_current_time();
+				return;
 			}
 		} else
 			pmlmepriv->need_to_roam = _FALSE;
 	}
 #endif
 
-	if (pmlmepriv->auto_scan_int_ms == 0
-	    || rtw_get_passing_time_ms(pmlmepriv->scan_start_time) < pmlmepriv->auto_scan_int_ms)
+	if (scan_int_ms == RTW_ASCAN_INT_NONE
+		|| (scan_int_ms > RTW_ASCAN_INT_ASAP
+			&& rtw_get_passing_time_ms(pmlmepriv->scan_start_time) < scan_int_ms)
+	)
 		goto exit;
 
-do_scan:
-	rtw_drv_scan_by_self(padapter, reason);
+	rtw_drv_scan_by_self(padapter, reason, scan_int_ms == RTW_ASCAN_INT_URGENT);
 
 exit:
 	return;
@@ -3968,6 +4194,7 @@ void rtw_iface_dynamic_check_timer_handlder(_adapter *adapter)
 		u8 bEnterPS;
 
 		linked_status_chk(adapter, 1);
+		roam_status_chk(adapter, 1);
 
 		bEnterPS = traffic_status_watchdog(adapter, 1);
 		if (bEnterPS) {
@@ -3984,10 +4211,6 @@ void rtw_iface_dynamic_check_timer_handlder(_adapter *adapter)
 
 #ifdef CONFIG_AP_MODE
 	if (MLME_IS_AP(adapter)|| MLME_IS_MESH(adapter)) {
-		#ifndef CONFIG_ACTIVE_KEEP_ALIVE_CHECK
-		expire_timeout_chk(adapter);
-		#endif /* !CONFIG_ACTIVE_KEEP_ALIVE_CHECK */
-
 		#ifdef CONFIG_BMC_TX_RATE_SELECT
 		rtw_update_bmc_sta_tx_rate(adapter);
 		#endif /*CONFIG_BMC_TX_RATE_SELECT*/
@@ -4210,17 +4433,17 @@ void rtw_set_scan_deny(_adapter *adapter, u32 ms)
 * @return _TRUE: candidate is updated
 * @return _FALSE: candidate is not updated
 */
-static int rtw_check_roaming_candidate(struct mlme_priv *mlme
+int rtw_check_roaming_candidate(struct mlme_priv *mlme
 	, struct wlan_network **candidate, struct wlan_network *competitor)
 {
 	int updated = _FALSE;
 	_adapter *adapter = container_of(mlme, _adapter, mlmepriv);
-	struct rtw_chset *chset = adapter_to_chset(adapter);
-	u8 ch = competitor->network.Configuration.DSConfig;
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(adapter);
+	u8 *result = NULL;
 
-	if (rtw_chset_search_ch(chset, ch) < 0)
+	if (!rtw_network_chk_opch_status(rfctl, competitor))
 		goto exit;
-	if (rtw_chset_is_ch_non_ocp(chset, ch))
+	if (!rtw_network_chk_regu_ies(rfctl, competitor))
 		goto exit;
 
 #if defined(CONFIG_RTW_REPEATER_SON) &&  (!defined(CONFIG_RTW_REPEATER_SON_ROOT))
@@ -4244,28 +4467,20 @@ static int rtw_check_roaming_candidate(struct mlme_priv *mlme
 	if (mlme->need_to_roam == _FALSE)
 		goto exit;
 #endif
-
-	RTW_INFO("roam candidate:%s %s("MAC_FMT", ch%3u) rssi:%d dBm, age:%5d\n",
-		 (competitor == mlme->cur_network_scanned) ? "*" : " " ,
-		 competitor->network.Ssid.Ssid,
-		 MAC_ARG(competitor->network.MacAddress),
-		 competitor->network.Configuration.DSConfig,
-		 (int)competitor->network.Rssi,
-		 rtw_get_passing_time_ms(competitor->last_scanned)
-		);
-
 	/* got specific addr to roam */
 	if (!is_zero_mac_addr(mlme->roam_tgt_addr)) {
 		if (_rtw_memcmp(mlme->roam_tgt_addr, competitor->network.MacAddress, ETH_ALEN) == _TRUE)
 			goto update;
-		else
-			goto exit;
+		result = "mac";
+		goto exit;
 	}
 
 #if defined(CONFIG_IOCTL_CFG80211) && defined(CONFIG_RTW_80211R)
 	if (rtw_ft_chk_flags(adapter, RTW_FT_PEER_EN)) {
-		if (rtw_ft_chk_roaming_candidate(adapter, competitor) == _FALSE)
-		goto exit;
+		if (rtw_ft_chk_roaming_candidate(adapter, competitor) == _FALSE) {
+			result = "ft";
+			goto exit;
+		}
 	}
 
 #ifdef CONFIG_RTW_WNM
@@ -4276,17 +4491,27 @@ static int rtw_check_roaming_candidate(struct mlme_priv *mlme
 #endif
 #endif
 
-#if 1
-	if (rtw_get_passing_time_ms(competitor->last_scanned) >= mlme->roam_scanr_exp_ms)
+#ifdef DBG_WNM_UNIT_TEST
+	if (competitor == mlme->cur_network_scanned) {
+		result ="self";
 		goto exit;
-
-	if (competitor->network.Rssi - mlme->cur_network_scanned->network.Rssi < mlme->roam_rssi_diff_th)
-		goto exit;
-
-	if (*candidate != NULL && (*candidate)->network.Rssi >= competitor->network.Rssi)
-		goto exit;
+	}
+	goto update; /* skip rssi check to force roam */
 #else
-	goto exit;
+	if (rtw_get_passing_time_ms(competitor->last_scanned) >= mlme->roam_scanr_exp_ms) {
+		result = "age";
+		goto exit;
+	}
+
+	if (competitor->network.Rssi - mlme->cur_network_scanned->network.Rssi < mlme->roam_rssi_diff_th) {
+		result = "delta";
+		goto exit;
+	}
+
+	if (*candidate != NULL && (*candidate)->network.Rssi >= competitor->network.Rssi) {
+		result = "rssi";
+		goto exit;
+	}
 #endif
 
 update:
@@ -4294,6 +4519,16 @@ update:
 	updated = _TRUE;
 
 exit:
+	if (result)
+		RTW_INFO("candidate:%s %s("MAC_FMT", ch%3u) rssi:%d dBm, age:%5d [%5s]\n",
+			(competitor == mlme->cur_network_scanned) ? "*" : " " ,
+			competitor->network.Ssid.Ssid,
+			MAC_ARG(competitor->network.MacAddress),
+			competitor->network.Configuration.DSConfig,
+			(int)competitor->network.Rssi,
+			rtw_get_passing_time_ms(competitor->last_scanned),
+			result
+			);
 	return updated;
 }
 
@@ -4306,6 +4541,9 @@ int rtw_select_roaming_candidate(struct mlme_priv *mlme)
 	struct	wlan_network	*pnetwork = NULL;
 	struct	wlan_network	*candidate = NULL;
 
+#ifdef CONFIG_LAYER2_ROAMING
+	mlme->roam_scan_candidate = NULL;
+#endif
 	if (mlme->cur_network_scanned == NULL) {
 		rtw_warn_on(1);
 		goto exit;
@@ -4395,12 +4633,11 @@ static int rtw_check_join_candidate(struct mlme_priv *mlme
 {
 	int updated = _FALSE;
 	_adapter *adapter = container_of(mlme, _adapter, mlmepriv);
-	struct rtw_chset *chset = adapter_to_chset(adapter);
-	u8 ch = competitor->network.Configuration.DSConfig;
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(adapter);
 
-	if (rtw_chset_search_ch(chset, ch) < 0)
+	if (!rtw_network_chk_opch_status(rfctl, competitor))
 		goto exit;
-	if (rtw_chset_is_ch_non_ocp(chset, ch))
+	if (!rtw_network_chk_regu_ies(rfctl, competitor))
 		goto exit;
 
 #if defined(CONFIG_RTW_REPEATER_SON) &&  (!defined(CONFIG_RTW_REPEATER_SON_ROOT))
@@ -4493,8 +4730,20 @@ int rtw_select_and_join_from_scanned_queue(struct mlme_priv *pmlmepriv)
 #ifdef CONFIG_ANTENNA_DIVERSITY
 	u8		bSupportAntDiv = _FALSE;
 #endif
+	struct mlme_ext_priv *pmlmeext;
+	struct mlme_ext_info *pmlmeinfo;
+#ifdef CONFIG_ECSA
+#if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
+	u8 trigger_csa = _FALSE;
+#endif
+#endif
+	struct rf_ctl_t *rfctl;
 
 	adapter = (_adapter *)pmlmepriv->nic_hdl;
+	rfctl = adapter_to_rfctl(adapter);
+
+	pmlmeext = &adapter->mlmeextpriv;
+	pmlmeinfo = &(pmlmeext->mlmext_info);
 
 	_enter_critical_bh(&(pmlmepriv->scanned_queue.lock), &irqL);
 
@@ -4563,6 +4812,10 @@ candidate_exist:
 			rtw_disassoc_cmd(adapter, 0, 0);
 			rtw_indicate_disconnect(adapter, 0, _FALSE);
 			rtw_free_assoc_resources_cmd(adapter, _TRUE, 0);
+
+			pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+			pmlmeinfo->disconnect_code = DISCONNECTION_BY_DRIVER_DUE_TO_CONNECTION_EXIST;
+			pmlmeinfo->wifi_reason_code = WLAN_REASON_DEAUTH_LEAVING;
 		}
 	}
 
@@ -4579,49 +4832,55 @@ candidate_exist:
 #endif
 	set_fwstate(pmlmepriv, WIFI_UNDER_LINKING);
 
+#ifdef CONFIG_ECSA
 #if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
 {
-#ifdef CONFIG_MCC_MODE
-	if (!MCC_EN(adapter)) {
-#endif
-		u8 ifbmp = 0;
-		u8 csa_cnt;
-		struct mi_state mstate;
-		struct rf_ctl_t *rfctl;
+	u8 ifbmp = 0;
+	struct mi_state mstate;
 
-		rfctl = adapter_to_rfctl(adapter);
-		csa_cnt = rfctl->ap_csa_cnt_input;
-		ifbmp = rtw_mi_get_ap_mesh_ifbmp(adapter);
-		rtw_mi_status_no_self(adapter, &mstate);
-
-		if (csa_cnt > 0 && ifbmp && MSTATE_AP_LD_NUM(&mstate) &&
-			rtw_mi_get_union_chan(adapter) != candidate->network.Configuration.DSConfig) {
-			rfctl->ap_csa_en = CSA_STA_JOINBSS;
-			rfctl->ap_csa_wait_update_bcn = 0;
-			rfctl->ap_csa_switch_cnt = csa_cnt;
-			rtw_bss_get_chbw(&(candidate->network), &rfctl->ap_csa_ch
-				, &rfctl->ap_csa_ch_width, &rfctl->ap_csa_ch_offset, 1, 1);
-			rtw_set_ap_csa_cmd(adapter);
-
-			/* Store candidata network until softap switch channel done */
-			_rtw_memcpy(&(pmlmepriv->candidate_network), candidate, sizeof(struct wlan_network));
-			ret = _SUCCESS;
-			goto exit;
-		}
-#ifdef CONFIG_MCC_MODE
-	} else {
-		RTW_INFO("[MCC] bypass CSA for MCC\n");
+	ifbmp = rtw_mi_get_ap_mesh_ifbmp(adapter);
+	rtw_mi_status_no_self(adapter, &mstate);
+	if (rfctl->ap_csa_cnt_input > 0 && ifbmp && MSTATE_AP_LD_NUM(&mstate) &&
+		rtw_mi_get_union_chan(adapter) != candidate->network.Configuration.DSConfig) {
+		trigger_csa = _TRUE;
+		goto exit;
 	}
-#endif
 }
 #endif
-
+#endif /* CONFIG_ECSA */
 	ret = rtw_joinbss_cmd(adapter, candidate);
 
 exit:
 	_exit_critical_bh(&(pmlmepriv->scanned_queue.lock), &irqL);
 
+#ifdef CONFIG_ECSA
+#if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
+	/* Trigger CSA */
+	if (trigger_csa && candidate != NULL) {
+		u8 csa_band = 0, csa_ch = 0, csa_bw = 0, csa_offset = 0;
+		u8 csa_ch_width = 0xff, seg_0 = 0, seg_1 = 0;
+		u8 csa_switch_cnt = 0, csa_mode = 0;
+		u8 ecsa_op_class = 0;
 
+		rtw_bss_get_chbw(&(candidate->network),
+			&csa_ch, &csa_bw, &csa_offset, 1, 1);
+		csa_band = (csa_ch > 14) ? BAND_ON_5G : BAND_ON_24G;
+		csa_switch_cnt = rfctl->ap_csa_cnt_input;
+
+		/* Store candidata network until softap switch channel done */
+		_rtw_memcpy(&(rfctl->csa_candidate_network), candidate, sizeof(struct wlan_network));
+
+		RTW_INFO("CSA : In the concurrent mode of STA+AP, "
+			"the CSA process is triggered before the STA joins the BSS.\n");
+
+		rtw_hal_trigger_csa_start(adapter, CSA_AP_CORE_SWITCH_CH_STA_JOIN,
+			csa_mode, ecsa_op_class, csa_switch_cnt,
+			csa_band, csa_ch, csa_bw, csa_offset,
+			csa_ch_width, seg_0, seg_1);
+		ret = _SUCCESS;
+	}
+#endif
+#endif
 	return ret;
 }
 
@@ -5218,7 +5477,7 @@ void	rtw_ht_use_default_setting(_adapter *padapter)
 			SET_FLAG(phtpriv->ldpc_cap, LDPC_HT_ENABLE_TX);
 	}
 	if (phtpriv->ldpc_cap)
-		RTW_INFO("[HT] HAL Support LDPC = 0x%02X\n", phtpriv->ldpc_cap);
+		RTW_DBG("[HT] HAL Support LDPC = 0x%02X\n", phtpriv->ldpc_cap);
 
 	/* STBC */
 	rtw_hal_get_def_var(padapter, HAL_DEF_TX_STBC, (u8 *)&bHwSTBCSupport);
@@ -5233,7 +5492,7 @@ void	rtw_ht_use_default_setting(_adapter *padapter)
 			SET_FLAG(phtpriv->stbc_cap, STBC_HT_ENABLE_RX);
 	}
 	if (phtpriv->stbc_cap)
-		RTW_INFO("[HT] HAL Support STBC = 0x%02X\n", phtpriv->stbc_cap);
+		RTW_DBG("[HT] HAL Support STBC = 0x%02X\n", phtpriv->stbc_cap);
 
 	/* Beamforming setting */
 	CLEAR_FLAGS(phtpriv->beamform_cap);
@@ -5252,11 +5511,11 @@ void	rtw_ht_use_default_setting(_adapter *padapter)
 		rtw_hal_get_def_var(padapter, HAL_DEF_EXPLICIT_BEAMFORMEE, (u8 *)&bHwSupportBeamformee);
 		if (TEST_FLAG(pregistrypriv->beamform_cap, BIT4) && bHwSupportBeamformer) {
 			SET_FLAG(phtpriv->beamform_cap, BEAMFORMING_HT_BEAMFORMER_ENABLE);
-			RTW_INFO("[HT] HAL Support Beamformer\n");
+			RTW_DBG("[HT] HAL Support Beamformer\n");
 		}
 		if (TEST_FLAG(pregistrypriv->beamform_cap, BIT5) && bHwSupportBeamformee) {
 			SET_FLAG(phtpriv->beamform_cap, BEAMFORMING_HT_BEAMFORMEE_ENABLE);
-			RTW_INFO("[HT] HAL Support Beamformee\n");
+			RTW_DBG("[HT] HAL Support Beamformee\n");
 		}
 	}
 #endif /* CONFIG_BEAMFORMING */
@@ -5406,13 +5665,13 @@ unsigned int rtw_restructure_ht_ie(_adapter *padapter, u8 *in_ie, u8 *out_ie, ui
 	/* RX LDPC */
 	if (TEST_FLAG(phtpriv->ldpc_cap, LDPC_HT_ENABLE_RX)) {
 		ht_capie.cap_info |= IEEE80211_HT_CAP_LDPC_CODING;
-		RTW_INFO("[HT] Declare supporting RX LDPC\n");
+		RTW_DBG("[HT] Declare supporting RX LDPC\n");
 	}
 
 	/* TX STBC */
 	if (TEST_FLAG(phtpriv->stbc_cap, STBC_HT_ENABLE_TX)) {
 		ht_capie.cap_info |= IEEE80211_HT_CAP_TX_STBC;
-		RTW_INFO("[HT] Declare supporting TX STBC\n");
+		RTW_DBG("[HT] Declare supporting TX STBC\n");
 	}
 
 	/* RX STBC */
@@ -5424,7 +5683,7 @@ unsigned int rtw_restructure_ht_ie(_adapter *padapter, u8 *in_ie, u8 *out_ie, ui
 			/* HAL_DEF_RX_STBC means STBC RX spatial stream, todo: VHT 4 streams */
 			rtw_hal_get_def_var(padapter, HAL_DEF_RX_STBC, (u8 *)(&rx_stbc_nss));
 			SET_HT_CAP_ELE_RX_STBC(&ht_capie, rx_stbc_nss);
-			RTW_INFO("[HT] Declare supporting RX STBC = %d\n", rx_stbc_nss);
+			RTW_DBG("[HT] Declare supporting RX STBC = %d\n", rx_stbc_nss);
 		}
 	}
 
@@ -5453,14 +5712,14 @@ unsigned int rtw_restructure_ht_ie(_adapter *padapter, u8 *in_ie, u8 *out_ie, ui
 		set_mcs_rate_by_mask(ht_capie.supp_mcs_set, MCS_RATE_4R);
 		break;
 	default:
-		RTW_WARN("rf_type:%d or rx_nss:%u is not expected\n", GET_HAL_RFPATH(padapter), rx_nss);
+		RTW_DBG("rf_type:%d or rx_nss:%u is not expected\n", GET_HAL_RFPATH(padapter), rx_nss);
 	}
 
 	{
 		rtw_hal_get_def_var(padapter, HAL_DEF_RX_PACKET_OFFSET, &rx_packet_offset);
 		rtw_hal_get_def_var(padapter, HAL_DEF_MAX_RECVBUF_SZ, &max_recvbuf_sz);
 		if (max_recvbuf_sz - rx_packet_offset >= (8191 - 256)) {
-			RTW_INFO("%s IEEE80211_HT_CAP_MAX_AMSDU is set\n", __FUNCTION__);
+			RTW_DBG("%s IEEE80211_HT_CAP_MAX_AMSDU is set\n", __FUNCTION__);
 			ht_capie.cap_info = ht_capie.cap_info | IEEE80211_HT_CAP_MAX_AMSDU;
 		}
 	}
@@ -5849,7 +6108,11 @@ inline void rtw_set_to_roam(_adapter *adapter, u8 to_roam)
 
 inline u8 rtw_dec_to_roam(_adapter *adapter)
 {
-	adapter->mlmepriv.to_roam--;
+	if (adapter->mlmepriv.to_roam > 0)
+		adapter->mlmepriv.to_roam--;
+	else
+		adapter->mlmepriv.to_roam = 0;
+
 	return adapter->mlmepriv.to_roam;
 }
 
@@ -5872,6 +6135,8 @@ void _rtw_roaming(_adapter *padapter, struct wlan_network *tgt_network, u8 scan_
 	struct mlme_priv	*pmlmepriv = &padapter->mlmepriv;
 	struct wlan_network *cur_network = &pmlmepriv->cur_network;
 	int do_join_r;
+	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
+	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
 
 	if (0 < rtw_to_roam(padapter)) {
 		RTW_INFO("roaming from %s("MAC_FMT"), length:%d scan_band:%s, scan_ch:%u\n",
@@ -5905,6 +6170,9 @@ void _rtw_roaming(_adapter *padapter, struct wlan_network *tgt_network, u8 scan_
 					rtw_ft_reset_status(padapter);
 #endif
 					rtw_indicate_disconnect(padapter, 0, _FALSE);
+					pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+					pmlmeinfo->disconnect_code = DISCONNECTION_BY_DRIVER_DUE_TO_LAYER2_ROAMING_TERMINATE;
+					pmlmeinfo->wifi_reason_code = WLAN_REASON_UNSPECIFIED;
 					break;
 				}
 			}
@@ -5928,18 +6196,14 @@ RTW_FUNC_2G_5G_ONLY bool rtw_adjust_chbw(_adapter *adapter, u8 req_ch, u8 *req_b
 		allowed_bw = REGSTY_BW_5G(regsty);
 
 	allowed_bw = hal_largest_bw(adapter, allowed_bw);
+	if (allowed_bw < *req_bw) {
+		*req_bw = allowed_bw;
+		if (*req_bw == CHANNEL_WIDTH_20)
+			*req_offset = CHAN_OFFSET_NO_EXT;
+		return true;
+	}
 
-	if (allowed_bw == CHANNEL_WIDTH_80 && *req_bw > CHANNEL_WIDTH_80)
-		*req_bw = CHANNEL_WIDTH_80;
-	else if (allowed_bw == CHANNEL_WIDTH_40 && *req_bw > CHANNEL_WIDTH_40)
-		*req_bw = CHANNEL_WIDTH_40;
-	else if (allowed_bw == CHANNEL_WIDTH_20 && *req_bw > CHANNEL_WIDTH_20) {
-		*req_bw = CHANNEL_WIDTH_20;
-		*req_offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
-	} else
-		return _FALSE;
-
-	return _TRUE;
+	return false;
 }
 #endif
 
@@ -6059,14 +6323,19 @@ inline void rtw_wfd_st_switch(struct sta_info *sta, bool on)
 
 void dump_arp_pkt(void *sel, u8 *da, u8 *sa, u8 *arp, bool tx)
 {
-	RTW_PRINT_SEL(sel, "%s ARP da="MAC_FMT", sa="MAC_FMT"\n"
-		, tx ? "send" : "recv", MAC_ARG(da), MAC_ARG(sa));
+	char mac_addr_str_sa[MAC_FMT_LEN];
+	char mac_addr_str_da[MAC_FMT_LEN];
+	char mac_addr_str_arp_sa[MAC_FMT_LEN];
+	char mac_addr_str_arp_da[MAC_FMT_LEN];
+
+	RTW_PRINT_SEL(sel, "%s ARP da=%s, sa=%s\n"
+		, tx ? "send" : "recv", get_macaddr_str(mac_addr_str_da, sel, da), get_macaddr_str(mac_addr_str_sa, sel, sa));
 	RTW_PRINT_SEL(sel, "htype=%u, ptype=0x%04x, hlen=%u, plen=%u, oper=%u\n"
 		, GET_ARP_HTYPE(arp), GET_ARP_PTYPE(arp), GET_ARP_HLEN(arp)
 		, GET_ARP_PLEN(arp), GET_ARP_OPER(arp));
-	RTW_PRINT_SEL(sel, "sha="MAC_FMT", spa="IP_FMT"\n"
-		, MAC_ARG(ARP_SENDER_MAC_ADDR(arp)), IP_ARG(ARP_SENDER_IP_ADDR(arp)));
-	RTW_PRINT_SEL(sel, "tha="MAC_FMT", tpa="IP_FMT"\n"
-		, MAC_ARG(ARP_TARGET_MAC_ADDR(arp)), IP_ARG(ARP_TARGET_IP_ADDR(arp)));
+	RTW_PRINT_SEL(sel, "sha=%s, spa="IP_FMT"\n"
+		, get_macaddr_str(mac_addr_str_arp_sa, sel, ARP_SENDER_MAC_ADDR(arp)), IP_ARG(ARP_SENDER_IP_ADDR(arp)));
+	RTW_PRINT_SEL(sel, "tha=%s, tpa="IP_FMT"\n"
+		, get_macaddr_str(mac_addr_str_arp_da, sel, ARP_TARGET_MAC_ADDR(arp)), IP_ARG(ARP_TARGET_IP_ADDR(arp)));
 }
 

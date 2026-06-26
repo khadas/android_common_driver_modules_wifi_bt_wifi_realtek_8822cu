@@ -239,6 +239,7 @@
 	#endif
 
 	#define CONFIG_STOP_RESUME_BCN_BY_TXPAUSE 0x0E /* SCAN | JOIN | CORRECT_TSF */
+	#define CONFIG_TSF_SYNC_DRV_TRIGGER
 #endif
 
 #ifdef CONFIG_RTL8188GTV
@@ -264,6 +265,7 @@
 	#endif
 
 	#define CONFIG_STOP_RESUME_BCN_BY_TXPAUSE 0x0E /* SCAN | JOIN | CORRECT_TSF */
+	#define CONFIG_TSF_SYNC_DRV_TRIGGER
 #endif
 
 #ifdef CONFIG_RTL8822B
@@ -274,6 +276,17 @@
 	#endif /* CONFIG_FW_C2H_PKT */
 	#define RTW_TX_PA_BIAS	/* Adjust TX PA Bias from eFuse */
 	#define RTW_AMPDU_AGG_RETRY_AND_NEW
+
+	//#define CONFIG_BCN_CNT
+	#ifdef CONFIG_BCN_CNT
+		#ifndef WAKEUP_GPIO_IDX
+			#define WAKEUP_GPIO_IDX 6	   /* WIFI Chip Side */
+		#endif /* !WAKEUP_GPIO_IDX */
+
+		#ifndef BCN_CNT_GPIO_IDX
+			#define BCN_CNT_GPIO_IDX	   WAKEUP_GPIO_IDX
+		#endif
+	#endif
 
 	#ifdef CONFIG_WOWLAN
 		#define CONFIG_GTK_OL
@@ -368,6 +381,17 @@
 		#define CONFIG_FW_C2H_PKT
 	#endif /* CONFIG_FW_C2H_PKT */
 	#define RTW_TX_PA_BIAS	/* Adjust TX PA Bias from eFuse */
+
+	//#define CONFIG_BCN_CNT
+	#ifdef CONFIG_BCN_CNT
+		#ifndef WAKEUP_GPIO_IDX
+			#define WAKEUP_GPIO_IDX 6	   /* WIFI Chip Side */
+		#endif /* !WAKEUP_GPIO_IDX */
+
+		#ifndef BCN_CNT_GPIO_IDX
+			#define BCN_CNT_GPIO_IDX	   WAKEUP_GPIO_IDX
+		#endif
+	#endif
 
 	#ifdef CONFIG_WOWLAN
 		#define CONFIG_GTK_OL
@@ -471,7 +495,6 @@
 	#ifndef CONFIG_TX_PAUSE_FW_CTRL
 	#define CONFIG_TX_PAUSE_FW_CTRL
 	#endif
-	#define CONFIG_FW_OFFLOAD_PARAM_INIT
 #endif /* CONFIG_RTL8822C */
 
 #ifdef CONFIG_RTL8821C
@@ -526,6 +549,17 @@
 
 	#ifndef CONFIG_TX_PAUSE_FW_CTRL
 	#define CONFIG_TX_PAUSE_FW_CTRL
+	#endif
+
+	//#define CONFIG_BCN_CNT
+	#ifdef CONFIG_BCN_CNT
+		#ifndef WAKEUP_GPIO_IDX
+			#define WAKEUP_GPIO_IDX 6	   /* WIFI Chip Side */
+		#endif /* !WAKEUP_GPIO_IDX */
+
+		#ifndef BCN_CNT_GPIO_IDX
+			#define BCN_CNT_GPIO_IDX	   WAKEUP_GPIO_IDX
+		#endif
 	#endif
 #endif /*CONFIG_RTL8821C*/
 
@@ -663,6 +697,17 @@
 
 	#define RTW_TX_PA_BIAS	/* Adjust TX PA Bias from eFuse */
 
+	//#define CONFIG_BCN_CNT
+	#ifdef CONFIG_BCN_CNT
+		#ifndef WAKEUP_GPIO_IDX
+			#define WAKEUP_GPIO_IDX 12	   /* WIFI Chip Side */
+		#endif /* !WAKEUP_GPIO_IDX */
+
+		#ifndef BCN_CNT_GPIO_IDX
+			#define BCN_CNT_GPIO_IDX	   WAKEUP_GPIO_IDX
+		#endif
+	#endif
+
 	#ifdef CONFIG_WOWLAN
 		#define CONFIG_WOW_PATTERN_IN_TXFIFO
 	#endif
@@ -764,6 +809,17 @@
 	#endif /* CONFIG_FW_C2H_PKT */
 	#define RTW_TX_PA_BIAS	/* Adjust TX PA Bias from eFuse */
 
+	//#define CONFIG_BCN_CNT
+	#ifdef CONFIG_BCN_CNT
+		#ifndef WAKEUP_GPIO_IDX
+			#define WAKEUP_GPIO_IDX 6	   /* WIFI Chip Side */
+		#endif /* !WAKEUP_GPIO_IDX */
+
+		#ifndef BCN_CNT_GPIO_IDX
+			#define BCN_CNT_GPIO_IDX 	   WAKEUP_GPIO_IDX
+		#endif
+	#endif
+
 	#ifdef CONFIG_WOWLAN
 		#define CONFIG_GTK_OL
 		/*#define CONFIG_ARP_KEEP_ALIVE*/
@@ -803,7 +859,7 @@
 	#endif /* DBG_RX_DFRAME_RAW_DATA */
 
 	#ifndef RTW_IQK_FW_OFFLOAD
-		/* #define RTW_IQK_FW_OFFLOAD */ /* need update FW */
+		/* #define RTW_IQK_FW_OFFLOAD */
 	#endif /* RTW_IQK_FW_OFFLOAD */
 	#define CONFIG_ADVANCE_OTA
 

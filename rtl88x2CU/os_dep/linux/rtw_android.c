@@ -408,7 +408,7 @@ int rtw_android_set_country(struct net_device *net, char *command, int total_len
 	char *country_code = command + strlen(android_wifi_cmd_str[ANDROID_WIFI_CMD_COUNTRY]) + 1;
 	int ret = _FAIL;
 
-	ret = rtw_set_country(adapter, country_code, RTW_REGD_SET_BY_USER);
+	ret = rtw_set_country(adapter, country_code, RTW_ENV_NUM, RTW_REGD_SET_BY_USER);
 
 	return (ret == _SUCCESS) ? 0 : -1;
 }
@@ -718,15 +718,12 @@ int rtw_android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
 		break;
 
 	case ANDROID_WIFI_CMD_SCAN_ACTIVE:
-		/* rtw_set_scan_mode((_adapter *)rtw_netdev_priv(net), SCAN_ACTIVE); */
+	case ANDROID_WIFI_CMD_SCAN_PASSIVE:
 #ifdef CONFIG_PLATFORM_MSTAR
 #ifdef CONFIG_IOCTL_CFG80211
 		adapter_wdev_data((_adapter *)rtw_netdev_priv(net))->bandroid_scan = _TRUE;
 #endif /* CONFIG_IOCTL_CFG80211 */
 #endif /* CONFIG_PLATFORM_MSTAR */
-		break;
-	case ANDROID_WIFI_CMD_SCAN_PASSIVE:
-		/* rtw_set_scan_mode((_adapter *)rtw_netdev_priv(net), SCAN_PASSIVE); */
 		break;
 
 	case ANDROID_WIFI_CMD_RSSI:
@@ -1175,6 +1172,10 @@ static void shutdown_card(void)
 	rtw_hal_switch_gpio_wl_ctrl(g_test_adapter, pwrpriv->wowlan_gpio_index, _FALSE);
 #endif /* CONFIG_GPIO_WAKEUP */
 #endif /* CONFIG_WOWLAN */
+
+#ifdef CONFIG_BCN_CNT
+	rtw_hal_switch_gpio_wl_ctrl(g_test_adapter, BCN_CNT_GPIO_IDX, _FALSE);
+#endif
 
 	/* Leave SDIO HCI Suspend */
 	addr = 0x10250086;

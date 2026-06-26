@@ -23,6 +23,7 @@ enum rtw_ch_type {
 	RTW_CHT_NO_HT40L	= 4,
 	RTW_CHT_NO_80MHZ	= 5,
 	RTW_CHT_NO_160MHZ	= 6,
+	RTW_CHT_INVALID,
 	RTW_CHT_NUM,
 };
 
@@ -79,34 +80,52 @@ typedef struct _RT_CHANNEL_INFO {
 
 #define RTW_BCN_HINT_STOPPED 0 /* used by bcn_hint_end_time time stamps */
 #define CH_IS_BCN_HINT_STOPPED(rt_ch_info) ((rt_ch_info)->bcn_hint_end_time == RTW_BCN_HINT_STOPPED)
-#define CH_IS_BCN_HINT(rt_ch_info) (!CH_IS_BCN_HINT_STOPPED(rt_ch_info) && rtw_time_after((rt_ch_info)->bcn_hint_end_time, rtw_get_current_time()))
+#define CH_IS_BCN_HINT_SHOULD_EXP(rt_ch_info) (!CH_IS_BCN_HINT_STOPPED(rt_ch_info) && rtw_time_before_eq((rt_ch_info)->bcn_hint_end_time, rtw_get_current_time()))
 
 struct rtw_chset {
 	RT_CHANNEL_INFO chs[MAX_CHANNEL_NUM];
 	u8 chs_len;
 	RT_CHANNEL_INFO *chs_of_band[BAND_MAX];
+	u8 chs_offset_of_band[BAND_MAX];
 	u8 chs_len_of_band[BAND_MAX];
 	u8 enable_ch_num;
+	u8 enable_ch_num_of_band[BAND_MAX];
 };
 
 int rtw_chset_init(struct rtw_chset *chset, u8 band_bmp);
 
 RTW_FUNC_2G_5G_ONLY int rtw_chset_search_ch(const struct rtw_chset *chset, u32 ch);
-RTW_FUNC_2G_5G_ONLY u8 rtw_chset_is_chbw_valid(const struct rtw_chset *chset, u8 ch, u8 bw, u8 offset
+RTW_FUNC_2G_5G_ONLY int rtw_chset_search_ch_include_dis(const struct rtw_chset *chset, u32 ch);
+RTW_FUNC_2G_5G_ONLY enum rtw_ch_type rtw_chset_get_chbw_forbid(const struct rtw_chset *chset, u8 ch, u8 bw, u8 offset
+	, bool allow_primary_passive, bool allow_passive);
+RTW_FUNC_2G_5G_ONLY bool rtw_chset_is_chbw_valid(const struct rtw_chset *chset, u8 ch, u8 bw, u8 offset
 	, bool allow_primary_passive, bool allow_passive);
 RTW_FUNC_2G_5G_ONLY void rtw_chset_sync_chbw(const struct rtw_chset *chset, u8 *req_ch, u8 *req_bw, u8 *req_offset
 	, u8 *g_ch, u8 *g_bw, u8 *g_offset, bool allow_primary_passive, bool allow_passive);
 int rtw_chset_search_bch(const struct rtw_chset *chset, enum band_type band, u32 ch);
-RT_CHANNEL_INFO *rtw_chset_get_chinfo_by_bch(struct rtw_chset *chset, enum band_type band, u32 ch, bool include_dis);
-u8 rtw_chset_is_bchbw_valid(const struct rtw_chset *chset, enum band_type band, u8 ch, u8 bw, u8 offset
+int rtw_chset_search_bch_include_dis(const struct rtw_chset *chset, enum band_type band, u32 ch);
+RT_CHANNEL_INFO *rtw_chset_get_chinfo_by_bch(const struct rtw_chset *chset, enum band_type band, u32 ch, bool include_dis);
+enum rtw_ch_type rtw_chset_get_bchbw_forbid(const struct rtw_chset *chset, enum band_type band, u8 ch, u8 bw, u8 offset
+	, bool allow_primary_passive, bool allow_passive);
+bool rtw_chset_is_bchbw_valid(const struct rtw_chset *chset, enum band_type band, u8 ch, u8 bw, u8 offset
 	, bool allow_primary_passive, bool allow_passive);
 void rtw_chset_sync_bchbw(const struct rtw_chset *chset, enum band_type *req_band, u8 *req_ch, u8 *req_bw, u8 *req_offset
 	, enum band_type *g_band, u8 *g_ch, u8 *g_bw, u8 *g_offset, bool allow_primary_passive, bool allow_passive);
 
-u8 *rtw_chset_set_spt_chs_ie(struct rtw_chset *chset, u8 *buf_pos, uint *buf_len);
+#if CONFIG_IEEE80211_BAND_6GHZ
+#define rtw_chset_has_6g_enabled(chset) (!!(chset)->enable_ch_num_of_band[BAND_ON_6G])
+#else
+#define rtw_chset_has_6g_enabled(chset) false
+#endif
+
+u8 *rtw_chset_set_spt_chs_ie(const struct rtw_chset *chset, u8 *buf_pos, uint *buf_len);
 
 #ifdef CONFIG_PROC_DEBUG
 void dump_chinfos(void *sel, const RT_CHANNEL_INFO *chinfos, u8 chinfo_num);
+#endif
+
+#ifdef CONFIG_RTW_CHSET_DEV
+void dump_chset_test(void *sel);
 #endif
 
 #endif /* __RTW_CHSET_H__ */

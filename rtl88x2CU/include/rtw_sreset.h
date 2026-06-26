@@ -27,6 +27,7 @@ enum {
 struct sreset_priv {
 	_mutex	silentreset_mutex;
 	u8	silent_reset_inprogress;
+	u8  user_cmd_running;
 	u8	Wifi_Error_Status;
 	systime last_tx_time;
 	systime last_tx_complete_time;
@@ -42,6 +43,9 @@ struct sreset_priv {
 	u8 self_dect_case;
 	u16 last_mac_rxff_ptr;
 	u8 dbg_sreset_ctrl;
+#ifdef PLATFORM_LINUX
+	struct completion sreset_done;
+#endif
 };
 
 

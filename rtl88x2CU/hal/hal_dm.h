@@ -55,6 +55,7 @@ void rtw_hal_update_iqk_fw_offload_cap(_adapter *adapter);
 void dump_sta_info(void *sel, struct sta_info *psta);
 void dump_sta_traffic(void *sel, _adapter *adapter, struct sta_info *psta);
 
+u8 rtw_phydm_get_igi_by_rssi(PADAPTER adapter, s32 rssi, s8 offset);
 void rtw_hal_phydm_cal_trigger(_adapter *adapter);
 #ifdef CONFIG_DBG_RF_CAL
 void rtw_hal_iqk_test(_adapter *adapter, bool recovery, bool clear, bool segment);

@@ -695,6 +695,10 @@ void rtw_ft_link_timer_hdl(void *ctx)
 	struct ft_roam_info *pft_roam = &(pmlmepriv->ft_roam);
 
 	if (rtw_ft_chk_status(padapter, RTW_FT_REQUESTING_STA)) {
+
+		if (pmlmepriv->roam_network)
+			pmlmepriv->roam_buf_pkt = 1;
+
 		if (pft_roam->ft_req_retry_cnt < RTW_FT_ACTION_REQ_LMT) {
 			pft_roam->ft_req_retry_cnt++;
 			rtw_ft_issue_action_req(padapter,

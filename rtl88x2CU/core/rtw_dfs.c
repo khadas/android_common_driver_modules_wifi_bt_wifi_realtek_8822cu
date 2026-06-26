@@ -123,7 +123,12 @@ enum rtw_dfs_regd rtw_rfctl_get_dfs_domain(struct rf_ctl_t *rfctl)
 bool rtw_rfctl_radar_detect_supported(struct rf_ctl_t *rfctl)
 {
 #ifdef CONFIG_DFS_MASTER
-	enum rtw_dfs_regd domain = rtw_rfctl_get_dfs_domain(rfctl);
+	enum rtw_dfs_regd domain;
+
+	if (DEV_MCC_CAPABLE(rfctl_to_dvobj(rfctl)))
+		return false;
+
+	domain = rtw_rfctl_get_dfs_domain(rfctl);
 
 	return !RTW_DFS_REGD_IS_UNKNOWN(domain)
 		&& rtw_dfs_hal_region_supported(rfctl_to_dvobj(rfctl), domain);
@@ -138,7 +143,6 @@ bool rtw_rfctl_overlap_radar_detect_ch(struct rf_ctl_t *rfctl, enum band_type ba
 	bool ret = false;
 	u8 rd_hwband;
 	u32 hi = 0, lo = 0;
-	u32 r_hi = 0, r_lo = 0;
 
 	if (band != BAND_ON_5G || !rfctl->radar_detect_enabled)
 		goto exit;
@@ -156,7 +160,7 @@ exit:
 	return ret;
 }
 
-bool rtw_rfctl_hwband_is_tx_blocked_by_ch_waiting(struct rf_ctl_t *rfctl, enum phl_band_idx hwband)
+static bool rtw_rfctl_hwband_is_tx_blocked_by_ch_waiting(struct rf_ctl_t *rfctl, enum phl_band_idx hwband)
 {
 	if (hwband >= HW_BAND_MAX)
 		return false;
@@ -443,32 +447,39 @@ static bool rtw_rfctl_chset_chk_non_ocp_finish_for_bchbw(struct rf_ctl_t *rfctl,
 {
 	struct rtw_chset *chset = &rfctl->chset;
 	RT_CHANNEL_INFO *chinfo;
+	s8 ch_idx[8]; /* 5G non_ocp up to 160MHz */
 	u8 cch;
 	u8 *op_chs;
 	u8 op_ch_num;
 	int i;
-	bool ret = 0;
+	bool ret = false;
 
 	cch = rtw_get_center_ch_by_band(band, ch, bw, offset);
 
 	if (!rtw_get_op_chs_by_bcch_bw(band, cch, bw, &op_chs, &op_ch_num))
 		goto exit;
 
+	if (op_ch_num > ARRAY_SIZE(ch_idx)) {
+		rtw_warn_on(1);
+		goto exit;
+	}
+
 	for (i = 0; i < op_ch_num; i++) {
 		if (0)
 			RTW_INFO("%u,%u,%u,%u - cch:%u, bw:%u, op_ch:%u\n", band, ch, bw, offset, cch, bw, *(op_chs + i));
-		chinfo = rtw_chset_get_chinfo_by_bch(chset, band, *(op_chs + i), true);
-		if (!chinfo)
+		ch_idx[i] = rtw_chset_search_bch_include_dis(chset, band, *(op_chs + i));
+		if (ch_idx[i] < 0)
 			break;
+		chinfo = &chset->chs[ch_idx[i]];
 		if (CH_IS_NON_OCP_STOPPED(chinfo) || CH_IS_NON_OCP(chinfo))
 			break;
 	}
 
 	if (op_ch_num != 0 && i == op_ch_num) {
-		ret = 1;
+		ret = true;
 		/* set to RTW_NON_OCP_STOPPED */
 		for (i = 0; i < op_ch_num; i++) {
-			chinfo = rtw_chset_get_chinfo_by_bch(chset, band, *(op_chs + i), true);
+			chinfo = &chset->chs[ch_idx[i]];
 			chinfo->non_ocp_end_time = RTW_NON_OCP_STOPPED;
 		}
 		for (i = HW_BAND_0; i < HW_BAND_MAX; i++) /* single chset shared by all hwband */
@@ -527,6 +538,21 @@ void rtw_rfctl_force_update_non_ocp_ms(struct rf_ctl_t *rfctl, enum band_type ba
 		for (i = HW_BAND_0; i < HW_BAND_MAX; i++)
 			rtw_os_indicate_nop_started(rfctl, i, band, cch, bw, false);
 	}
+}
+
+static bool rtw_is_long_cac_range(u32 hi, u32 lo, u8 dfs_region)
+{
+	return dfs_region == RTW_DFS_REGD_ETSI && rtw_is_range_overlap(hi, lo, 5650, 5600);
+}
+
+static bool rtw_is_long_cac_bch(enum band_type band, u8 ch, u8 bw, u8 offset, u8 dfs_region)
+{
+	u32 hi, lo;
+
+	if (rtw_bchbw_to_freq_range(band, ch, bw, offset, &hi, &lo) == _FALSE)
+		return false;
+
+	return rtw_is_long_cac_range(hi, lo, dfs_region);
 }
 
 static u32 _rtw_get_ch_waiting_ms(struct rf_ctl_t *rfctl, enum band_type band, u8 ch, u8 bw, u8 offset, bool in_self_rd_range, u32 *r_non_ocp_ms, u32 *r_cac_ms)
@@ -631,6 +657,40 @@ u32 rtw_force_stop_cac(struct rf_ctl_t *rfctl, u32 timeout_ms)
 	return pass_ms;
 }
 
+static void rtw_dfs_ch_switch_hdl(struct dvobj_priv *dvobj, u8 band_idx)
+{
+	struct _ADAPTER_LINK *m_iflink = rtw_mi_get_ap_mesh_iflink_by_hwband(dvobj, band_idx);
+	u8 iflbmp_m;
+	u8 iflbmp_s;
+
+	if (!m_iflink) {
+		RTW_WARN(FUNC_HWBAND_FMT" can't get ap/mesh iface\n", FUNC_HWBAND_ARG(band_idx));
+		rtw_warn_on(1);
+		return;
+	}
+
+	iflbmp_m = rtw_mi_get_ap_mesh_iflbmp_by_hwband(dvobj, band_idx);
+	iflbmp_s = rtw_mi_get_ld_sta_iflbmp_by_hwband(dvobj, band_idx);
+
+#ifdef CONFIG_TX_DUTY
+	rtw_hal_pause_tx_duty(m_iflink->adapter, 1);
+#endif
+	rtw_hal_macid_sleep_all_used(m_iflink->adapter);
+
+	/* TODO: handle of asoc STA ifaces when supporting slave with radar detect */
+
+#ifdef CONFIG_AP_MODE
+	if (iflbmp_m)
+		rtw_dfs_bss_ch_switch(dvobj, band_idx, iflbmp_m);
+#endif
+
+	rtw_hal_macid_wakeup_all_used(m_iflink->adapter);
+	rtw_mi_os_xmit_schedule(m_iflink->adapter);
+#ifdef CONFIG_TX_DUTY
+	rtw_hal_pause_tx_duty(m_iflink->adapter, 0);
+#endif
+}
+
 u8 rtw_dfs_rd_hdl(struct dvobj_priv *dvobj, enum phl_band_idx hwband, u8 radar_cch, enum channel_width radar_bw)
 {
 	struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
@@ -681,7 +741,7 @@ u8 rtw_dfs_rd_hdl(struct dvobj_priv *dvobj, enum phl_band_idx hwband, u8 radar_c
 	rtw_os_indicate_radar_detected(rfctl, hwband, radar_cch, radar_bw);
 	rtw_os_indicate_nop_started(rfctl, hwband, BAND_ON_5G, radar_cch, radar_bw, true);
 
-	rtw_dfs_ch_switch_hdl(dvobj);
+	rtw_dfs_ch_switch_hdl(dvobj, hwband);
 
 	if (rfctl->radar_detect_enabled)
 		goto set_timer;
@@ -694,28 +754,26 @@ cac_status_chk:
 			|| !IS_CH_WAITING(rfctl)
 			)
 	) {
-		_adapter *m_iface;
+		struct _ADAPTER_LINK *m_iflink;
 
 		rfctl->cac_start_time = rfctl->cac_end_time = RTW_CAC_STOPPED;
 		rtw_chset_update_cac_state_by_cch(&rfctl->chset
 			, rfctl->radar_detect_cch[hwband], rfctl->radar_detect_bw[hwband], true);
 		rtw_dfs_hal_set_cac_status(dvobj, hwband, false);
 
-		m_iface = rtw_mi_get_ap_mesh_iface_by_hwband(dvobj, hwband);
-		if (m_iface) {
-			if (!rtw_mi_check_fwstate_by_hwband(dvobj, hwband, WIFI_UNDER_LINKING|WIFI_UNDER_SURVEY)) {
-				struct _ADAPTER_LINK *alink = rtw_get_adapter_link_by_hwband(m_iface, hwband);
-				u8 do_rfk = _TRUE;
+		if (!rtw_mi_check_link_fwstate_by_hwband(dvobj, hwband, WIFI_UNDER_LINKING | WIFI_UNDER_SURVEY)) {
+			m_iflink = rtw_mi_get_ap_mesh_iflink_by_hwband(dvobj, hwband);
+			if (m_iflink) {
 				enum band_type u_band;
 				u8 u_ch, u_bw, u_offset;
 
 				if (rtw_mi_get_bch_setting_union_by_hwband(dvobj, hwband, &u_band, &u_ch, &u_bw, &u_offset))
-					set_bch_bwmode(m_iface, alink, u_band, u_ch, u_offset, u_bw, do_rfk);
+					set_bch_bwmode(m_iflink->adapter, m_iflink, u_band, u_ch, u_offset, u_bw, RFK_TYPE_FORCE_DO);
 				else
 					rtw_warn_on(1);
-			}
-		} else
-			RTW_ERR(FUNC_HWBAND_FMT" can't get ap/mesh iface\n", FUNC_HWBAND_ARG(hwband));
+			} else
+				RTW_ERR(FUNC_HWBAND_FMT" can't get ap/mesh iface\n", FUNC_HWBAND_ARG(hwband));
+		}
 
 		rtw_os_indicate_cac_finished(rfctl, hwband, 0xFF
 			, rfctl->radar_detect_cch[hwband], rfctl->radar_detect_bw[hwband]);
@@ -1073,7 +1131,7 @@ exit:
 }
 
 static void rtw_dfs_rd_en_decision(struct dvobj_priv *dvobj, enum phl_band_idx hwband
-	, _adapter *adapter, struct _ADAPTER_LINK *alink, u8 mlme_act, u8 excl_ifbmp)
+	, struct _ADAPTER_LINK *alink, u8 mlme_act, u8 excl_ifbmp)
 {
 	struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
 	u8 band_idx;
@@ -1092,7 +1150,7 @@ static void rtw_dfs_rd_en_decision(struct dvobj_priv *dvobj, enum phl_band_idx h
 			continue;
 
 		/* alink != NULL means specific hwband */
-		if (alink && band_idx != ALINK_GET_HWBAND(alink))
+		if (alink && !alink_is_on_hwband(alink, band_idx))
 			continue;
 
 		rd_freq_hi = rd_freq_lo = 0;
@@ -1106,30 +1164,28 @@ static void rtw_dfs_rd_en_decision(struct dvobj_priv *dvobj, enum phl_band_idx h
 			rtw_mi_status_by_hwband_ifbmp(dvobj, band_idx, ifbmp, &mstate);
 			rtw_mi_get_bch_setting_union_by_hwband_ifbmp(dvobj, band_idx, ifbmp, &u_band, &u_ch, &u_bw, &u_offset);
 
-		} else {
-			struct _ADAPTER_LINK *alink_by_hwband;
+		} else if (alink) {
+			struct _ADAPTER_LINK *alink_op = NULL;
 
-			if (alink)
-				alink_by_hwband = alink;
-			else
-				alink_by_hwband = rtw_get_adapter_link_by_hwband(adapter, band_idx);
-
-			ifbmp = ~excl_ifbmp & ~BIT(adapter->iface_id);
+			ifbmp = ~excl_ifbmp & ~BIT(alink->adapter->iface_id);
 			rtw_mi_status_by_hwband_ifbmp(dvobj, band_idx, ifbmp, &mstate);
 			rtw_mi_get_bch_setting_union_by_hwband_ifbmp(dvobj, band_idx, ifbmp, &u_band, &u_ch, &u_bw, &u_offset);
 
 			switch (mlme_act) {
 			case MLME_STA_CONNECTING:
 				MSTATE_STA_LG_NUM(&mstate)++;
+				alink_op = alink;
 				break;
 			case MLME_STA_CONNECTED:
 				MSTATE_STA_LD_NUM(&mstate)++;
+				alink_op = alink;
 				break;
 			case MLME_STA_DISCONNECTED:
 				break;
 			#ifdef CONFIG_AP_MODE
 			case MLME_AP_STARTED:
 				MSTATE_AP_NUM(&mstate)++;
+				alink_op = alink;
 				break;
 			case MLME_AP_STOPPED:
 				break;
@@ -1137,6 +1193,7 @@ static void rtw_dfs_rd_en_decision(struct dvobj_priv *dvobj, enum phl_band_idx h
 			#ifdef CONFIG_RTW_MESH
 			case MLME_MESH_STARTED:
 				MSTATE_MESH_NUM(&mstate)++;
+				alink_op = alink;
 				break;
 			case MLME_MESH_STOPPED:
 				break;
@@ -1146,23 +1203,21 @@ static void rtw_dfs_rd_en_decision(struct dvobj_priv *dvobj, enum phl_band_idx h
 				break;
 			}
 
-			if (alink_by_hwband) {
-				enum band_type band = ALINK_GET_BAND(alink_by_hwband);
-				u8 ch = ALINK_GET_CH(alink_by_hwband);
-				u8 bw = ALINK_GET_BW(alink_by_hwband);
-				u8 offset = ALINK_GET_OFFSET(alink_by_hwband);
+			if (alink_op) {
+				enum band_type band = ALINK_GET_BAND(alink_op);
+				u8 ch = ALINK_GET_CH(alink_op);
+				u8 bw = ALINK_GET_BW(alink_op);
+				u8 offset = ALINK_GET_OFFSET(alink_op);
 
 				if (u_ch) {
-					if (!MLME_IS_OPCH_SW(adapter) && CHK_MLME_STATE(adapter, WIFI_UNDER_LINKING | WIFI_ASOC_STATE)) {
-						if (!rtw_is_bchbw_grouped(band, ch, bw, offset, u_band, u_ch, u_bw, u_offset)) {
-							RTW_WARN(FUNC_HWBAND_FMT" "ADPT_FMT" can't sync %u,%u,%u,%u with %u,%u,%u,%u\n"
-								, FUNC_HWBAND_ARG(band_idx), ADPT_ARG(adapter)
-								, band, ch, bw, offset, u_band, u_ch, u_bw, u_offset);
-							goto apply;
-						}
-
-						rtw_sync_bchbw(&band, &ch, &bw, &offset, &u_band, &u_ch, &u_bw, &u_offset);
+					if (!rtw_is_bchbw_grouped(band, ch, bw, offset, u_band, u_ch, u_bw, u_offset)) {
+						RTW_WARN(FUNC_HWBAND_FMT" "ADPT_FMT" can't sync %u,%u,%u,%u with %u,%u,%u,%u\n"
+							, FUNC_HWBAND_ARG(band_idx), ADPT_ARG(alink_op->adapter)
+							, band, ch, bw, offset, u_band, u_ch, u_bw, u_offset);
+						goto apply;
 					}
+
+					rtw_sync_bchbw(&band, &ch, &bw, &offset, &u_band, &u_ch, &u_bw, &u_offset);
 				} else {
 					u_band = band;
 					u_ch = ch;
@@ -1170,15 +1225,19 @@ static void rtw_dfs_rd_en_decision(struct dvobj_priv *dvobj, enum phl_band_idx h
 					u_offset = offset;
 				}
 			}
+		} else {
+			RTW_WARN(FUNC_HWBAND_FMT" mlme_act:%u without alink\n", FUNC_HWBAND_ARG(band_idx), mlme_act);
+			rtw_warn_on(1);
+			continue;
 		}
 
 		needed = _rtw_dfs_rd_en_decision(rfctl, &mstate, u_band, u_ch, u_bw, u_offset
 				, &rd_freq_hi, &rd_freq_lo, &lgd_sta_in_dfs);
 
 apply:
-		if (adapter)
+		if (alink)
 			RTW_INFO(FUNC_HWBAND_FMT" needed:%d, lgd_sta_in_dfs:%d, "ADPT_FMT" mlme_act:%u, excl_ifbmp:0x%02x\n"
-				, FUNC_HWBAND_ARG(band_idx), needed, lgd_sta_in_dfs, ADPT_ARG(adapter), mlme_act, excl_ifbmp);
+				, FUNC_HWBAND_ARG(band_idx), needed, lgd_sta_in_dfs, ADPT_ARG(alink->adapter), mlme_act, excl_ifbmp);
 		else
 			RTW_INFO(FUNC_HWBAND_FMT" needed:%d, lgd_sta_in_dfs:%d, excl_ifbmp:0x%02x\n"
 				, FUNC_HWBAND_ARG(band_idx), needed, lgd_sta_in_dfs, excl_ifbmp);
@@ -1192,35 +1251,16 @@ apply:
 			rtw_dfs_rd_enable(rfctl, band_idx, u_ch, u_bw, u_offset, rd_freq_hi, rd_freq_lo, lgd_sta_in_dfs);
 		else {
 			rtw_dfs_rd_disable(rfctl, band_idx, u_ch, u_bw, u_offset, rd_freq_hi, rd_freq_lo, lgd_sta_in_dfs);
-			if (needed) {
-				_adapter *m_iface = rtw_mi_get_ap_mesh_iface_by_hwband(dvobj, band_idx);
-				u8 ifbmp_m = rtw_mi_get_ap_mesh_ifbmp_by_hwband(dvobj, band_idx);
-				u8 ifbmp_s = rtw_mi_get_lgd_sta_ifbmp_by_hwband(dvobj, band_idx);
-
-				RTW_INFO(FUNC_HWBAND_FMT" radart detect for this region not supported\n", FUNC_HWBAND_ARG(band_idx));
-
-				if (!m_iface) {
-					rtw_warn_on(1);
-					return;
-				}
-
-				if (0) {
-					/* TODO: do CSA if supported */
-				} else {
-					rtw_change_bss_bchbw_cmd(m_iface, RTW_CMDF_DIRECTLY
-						, ifbmp_m, ifbmp_s, REQ_BAND_NONE, REQ_CH_NONE, REQ_BW_ORI, REQ_OFFSET_NONE);
-				}
-			}
 		}
 	}
 }
 
-void rtw_dfs_rd_en_dec_on_mlme_act(_adapter *adapter, struct _ADAPTER_LINK *alink, u8 mlme_act, u8 excl_ifbmp)
+void rtw_dfs_rd_en_dec_on_mlme_act(struct _ADAPTER_LINK *alink, u8 mlme_act, u8 excl_ifbmp)
 {
-	if (adapter && mlme_act != MLME_ACTION_NONE)
-		rtw_dfs_rd_en_decision(adapter_to_dvobj(adapter), HW_BAND_MAX, adapter, alink, mlme_act, excl_ifbmp);
+	if (alink && mlme_act != MLME_ACTION_NONE)
+		rtw_dfs_rd_en_decision(adapter_to_dvobj(alink->adapter), HW_BAND_MAX, alink, mlme_act, excl_ifbmp);
 
-	rtw_warn_on(!adapter);
+	rtw_warn_on(!alink);
 	rtw_warn_on(mlme_act == MLME_ACTION_NONE);
 }
 
@@ -1281,7 +1321,7 @@ void dump_radar_detect_status(void *sel, struct rf_ctl_t *rfctl, const char *tit
 #ifdef CONFIG_DFS_MASTER
 void rtw_dfs_rd_en_dec_update(struct dvobj_priv *dvobj, enum phl_band_idx hwband)
 {
-	rtw_dfs_rd_en_decision(dvobj, hwband, NULL, NULL, MLME_ACTION_NONE, 0);
+	rtw_dfs_rd_en_decision(dvobj, hwband, NULL, MLME_ACTION_NONE, 0);
 }
 
 u8 rtw_dfs_rd_en_decision_cmd(struct dvobj_priv *dvobj, enum phl_band_idx hwband)
@@ -1380,17 +1420,27 @@ static bool rtw_choose_shortest_waiting_ch(struct rf_ctl_t *rfctl
 	int i, j;
 	u32 min_waiting_ms = 0;
 	u16 int_factor_c = 0;
+	u8 within_same_band = rfctl->ch_sel_within_same_band;
+	enum band_type pref_band = rfctl->ch_sel_pref_band;
+	u8 pref_ch = rfctl->ch_sel_pref_ch;
 
 	if (!dec_ch || !dec_bw || !dec_offset) {
 		rtw_warn_on(1);
 		return _FALSE;
 	}
 
-	RTW_INFO("%s: sel_ch:%s-%u(%u) max_bw:%u e_flags:0x%02x d_flags:0x%02x cur_ch:%s-%u(%u) within_sb:%d%s%s\n"
-		, __func__, band_str(sel_band), sel_ch, sel_offset, max_bw, e_flags, d_flags
-		, band_str(cur_band), cur_ch, cur_offset, rfctl->ch_sel_within_same_band
-		, by_int_info ? " int" : "", mesh_only ? " mesh_only" : "");
+	RTW_INFO("%s: sel_ch:%s-%u(%u) max_bw:%u e/d_flags:0x%02x/0x%02x\n", __func__
+		, band_str(sel_band), sel_ch, sel_offset, max_bw, e_flags, d_flags);
+	RTW_INFO("%s: cur_ch:%s-%u(%u) within_sb:%d%s%s\n", __func__
+		, band_str(cur_band), cur_ch, cur_offset, within_same_band
+		, by_int_info ? " int" : ""
+		, mesh_only ? " mesh_only" : "");
+	if (pref_band != BAND_MAX)
+		RTW_INFO("%s: pref_ch:%s-%u\n", __func__, band_str(pref_band), pref_ch);
+	else
+		pref_ch = 0;
 
+choose:
 	/* full search and narrow bw judegement first to avoid potetial judegement timing issue */
 	for (bw = CHANNEL_WIDTH_20; bw <= max_bw; bw++) {
 		if (!hal_is_bw_support(dvobj_get_primary_adapter(dvobj), bw))
@@ -1402,19 +1452,28 @@ static bool rtw_choose_shortest_waiting_ch(struct rf_ctl_t *rfctl
 			u32 waiting_ms = 0;
 			u16 int_factor = 0;
 			bool dfs_ch;
+			enum regu_forbid_rsn forbid;
 
 			if (chset->chs[i].flags & RTW_CHF_DIS)
 				continue;
 
 			band = chset->chs[i].band;
 			ch = chset->chs[i].ChannelNum;
+
 			if (sel_band != BAND_MAX) {
 				if (band != sel_band)
 					continue;
-			} else if (rfctl->ch_sel_within_same_band && cur_band != band)
+			} else if (pref_band != BAND_MAX) {
+				if (band != pref_band)
+					continue;
+			} else if (within_same_band && cur_band != BAND_MAX && cur_band != band)
 				continue;
+
 			if (sel_ch) {
 				if (ch != sel_ch)
+					continue;
+			} else if (pref_ch) {
+				if (ch != pref_ch)
 					continue;
 			}
 
@@ -1446,8 +1505,6 @@ static bool rtw_choose_shortest_waiting_ch(struct rf_ctl_t *rfctl
 
 			for (j = 0; j < r_offset_num; j++) {
 				offset = r_offset[j];
-				if (!rtw_chset_is_bchbw_valid(chset, band, ch, bw, offset, 0, 0))
-					continue;
 
 				if ((e_flags & RTW_CHF_DFS) || (d_flags & RTW_CHF_DFS)) {
 					dfs_ch = rtw_chset_is_dfs_bchbw(chset, band, ch, bw, offset);
@@ -1455,6 +1512,14 @@ static bool rtw_choose_shortest_waiting_ch(struct rf_ctl_t *rfctl
 						|| ((d_flags & RTW_CHF_DFS) && dfs_ch))
 						continue;
 				}
+
+				/*
+				* input rd_by_self = false to avoid from returning REGU_FORBID_DFS
+				* because DFS condition is checked above
+				*/
+				forbid = rtw_rfctl_regu_forbid_bss_rsn(rfctl, band, ch, bw, offset, false);
+				if (forbid != REGU_FORBID_NONE && forbid != REGU_FORBID_NON_OCP)
+					continue;
 
 				#ifdef CONFIG_DFS_MASTER
 				waiting_ms = rtw_get_ch_waiting_ms(rfctl, band, ch, bw, offset, &non_ocp_ms, &cac_ms);
@@ -1480,10 +1545,14 @@ static bool rtw_choose_shortest_waiting_ch(struct rf_ctl_t *rfctl
 					|| (min_waiting_ms == waiting_ms && int_factor_c == int_factor && bw > bw_c)
 					/* if all condition equal, same channel&offset -> same channel -> same band prefer */
 					|| (min_waiting_ms == waiting_ms && int_factor_c == int_factor && bw == bw_c
-						&& (((cur_band != band_c || cur_ch != ch_c || cur_offset != offset_c)
+						&& (	(cur_band != BAND_MAX && cur_ch != 0 && cur_offset != CHAN_OFFSET_NO_EXT
+								&& (cur_band != band_c || cur_ch != ch_c || cur_offset != offset_c)
 								&& (cur_band == band && cur_ch == ch && cur_offset == offset))
-							|| ((cur_band != band_c || cur_ch != ch_c) && (cur_band == band && cur_ch == ch))
-							|| (cur_band != band_c && cur_band == band))
+							|| (cur_band != BAND_MAX && cur_ch != 0
+								&& (cur_band != band_c || cur_ch != ch_c) && (cur_band == band && cur_ch == ch))
+							|| (cur_band != BAND_MAX
+								&& cur_band != band_c && cur_band == band)
+							)
 						)
 				) {
 					band_c = band;
@@ -1508,14 +1577,25 @@ static bool rtw_choose_shortest_waiting_ch(struct rf_ctl_t *rfctl
 		return _TRUE;
 	} else {
 		RTW_INFO("%s: not found\n", __func__);
-		if (d_flags == 0)
-			rtw_warn_on(1);
+		if (sel_band == BAND_MAX) {
+			if (pref_band != BAND_MAX) {
+				RTW_INFO("%s: cancel pref_band and choose again", __func__);
+				pref_band = BAND_MAX;
+				pref_ch = 0;
+				goto choose;
+			}
+			if (within_same_band == RTW_CHSEL_BAND_SAME_FIRST) {
+				RTW_INFO("%s: cancel within_sb and choose again", __func__);
+				within_same_band = RTW_CHSEL_BAND_ALL;
+				goto choose;
+			}
+		}
 	}
 
 	return _FALSE;
 }
 
-bool rtw_rfctl_choose_bchbw(struct rf_ctl_t *rfctl
+static bool rtw_rfctl_choose_bchbw(struct rf_ctl_t *rfctl
 	, enum band_type sel_band, u8 sel_ch, u8 max_bw, enum chan_offset sel_offset
 	, enum band_type cur_band, u8 cur_ch, enum chan_offset cur_offset
 	, enum band_type *band, u8 *ch, u8 *bw, u8 *offset
@@ -1573,25 +1653,226 @@ exit:
 	return ch_avail;
 }
 
-#if CONFIG_ALLOW_FUNC_2G_5G_ONLY
-RTW_FUNC_2G_5G_ONLY bool rtw_rfctl_choose_chbw(struct rf_ctl_t *rfctl, u8 sel_ch, u8 max_bw, enum chan_offset sel_offset
-	, u8 cur_ch, enum chan_offset cur_offset, u8 *ch, u8 *bw, u8 *offset, bool by_int_info, u8 mesh_only, const char *caller)
-{
-	enum band_type sel_band = sel_ch ? (rtw_is_2g_ch(sel_ch) ? BAND_ON_24G : BAND_ON_5G) : BAND_MAX;
-	enum band_type cur_band = rtw_is_2g_ch(cur_ch) ? BAND_ON_24G : BAND_ON_5G;
-	enum band_type *band = NULL;
+struct bss_choose_bchbw_parms {
+	enum band_type sel_band;
+	u8 sel_ch;
+	enum channel_width max_bw;
+	enum chan_offset sel_offset;
 
-	return rtw_rfctl_choose_bchbw(rfctl
-		, sel_band, sel_ch, max_bw, sel_offset
-		, cur_band, cur_ch, cur_offset
-		, band, ch, bw, offset
-		, by_int_info, mesh_only, caller);
-}
+	enum band_type cur_band;
+	u8 cur_ch;
+	enum chan_offset cur_offset;
+
+	bool by_int_info;
+	bool mesh_only;
+};
+
+static void rtw_get_bss_choose_bchbw_parms(struct dvobj_priv *dvobj
+	, u8 hwband, u32 iflbmp, const struct bss_ch_sel_req *req
+	, struct bss_choose_bchbw_parms *parms)
+{
+	enum band_type cur_ie_band[MAX_IFACE_LINK_BMP_SIZE] = {0};
+	u8 cur_ie_ch[MAX_IFACE_LINK_BMP_SIZE] = {0};
+	u8 cur_ie_bw[MAX_IFACE_LINK_BMP_SIZE] = {0};
+	u8 cur_ie_offset[MAX_IFACE_LINK_BMP_SIZE] = {0};
+	struct _ADAPTER_LINK *iflink;
+	int i;
+
+	/* mask out iflbmp and get cur_ie_band/ch/bw/offset */
+	for (i = 0; i < MAX_IFACE_LINK_BMP_SIZE; i++) {
+		if (!(iflbmp & BIT(i)))
+			continue;
+		iflink = rtw_get_alink_by_iflidx(dvobj, i);
+		if (!iflink || hwband != ALINK_GET_HWBAND(iflink)) {
+			iflbmp &= ~BIT(i);
+			continue;
+		}
+
+		rtw_bss_get_bchbw(ALINK_GET_EXT_NETWORK(iflink)
+			, &cur_ie_band[i], &cur_ie_ch[i]
+			, &cur_ie_bw[i], &cur_ie_offset[i], 1, 1, 1, 1);
+	}
+
+	/* cur_band & cur_ch & cur_offset */
+	parms->cur_band = BAND_MAX;
+	parms->cur_ch = 0;
+	parms->cur_offset = CHAN_OFFSET_NO_EXT;
+	for (i = 0; i < MAX_IFACE_LINK_BMP_SIZE; i++) {
+		if (!(iflbmp & BIT(i)))
+			continue;
+
+		if (parms->cur_band == BAND_MAX) {
+			parms->cur_band = cur_ie_band[i];
+			parms->cur_ch = cur_ie_ch[i];
+			parms->cur_offset = cur_ie_offset[i];
+		} else if (parms->cur_band != cur_ie_band[i]) {
+			parms->cur_band = BAND_MAX;
+			parms->cur_ch = 0;
+			parms->cur_offset = CHAN_OFFSET_NO_EXT;
+			break;
+		} else if (parms->cur_ch != cur_ie_ch[i]) {
+			parms->cur_ch = 0;
+			parms->cur_offset = CHAN_OFFSET_NO_EXT;
+			break;
+		} else if (cur_ie_offset[i] != CHAN_OFFSET_NO_EXT) {
+			if (parms->cur_offset == CHAN_OFFSET_NO_EXT)
+				parms->cur_offset = cur_ie_offset[i];
+			else if (parms->cur_offset != cur_ie_offset[i]) {
+				parms->cur_offset = CHAN_OFFSET_NO_EXT;
+				break;
+			}
+		}
+	}
+
+#ifdef CONFIG_RTW_MESH
+	/* mesh_only */
+	for (i = 0; i < MAX_IFACE_LINK_BMP_SIZE; i++) {
+		if (!(iflbmp & BIT(i)))
+			continue;
+		iflink = rtw_get_alink_by_iflidx(dvobj, i);
+		if (iflink && !MLME_IS_MESH(iflink->adapter))
+			break;
+	}
+	parms->mesh_only = i >= MAX_IFACE_LINK_BMP_SIZE;
+#else
+	parms->mesh_only = false;
 #endif
+
+	/* by_int_info */
+	parms->by_int_info = req->ch == REQ_CH_INT_INFO;
+
+	/* sel_band & sel_ch */
+	if (req->band <= REQ_BAND_NONE || req->band >= BAND_MAX) {
+		/* band is unspecified/invalid means channel is also unspecified */
+		parms->sel_band = BAND_MAX;
+		parms->sel_ch = 0;
+	} else {
+		/* band is specified and valid */
+		parms->sel_band = req->band;
+		parms->sel_ch = req->ch <= REQ_CH_NONE ? 0 : req->ch;
+	}
+
+	/* max_bw */
+	if (req->bw > REQ_BW_NONE)
+		parms->max_bw = rtw_min(req->bw, MAX_CCH_WIDTH);
+	else if (req->bw == REQ_BW_MAX)
+		parms->max_bw = MAX_CCH_WIDTH;
+	else {
+		parms->max_bw = CHANNEL_WIDTH_20;
+		for (i = 0; i < MAX_IFACE_LINK_BMP_SIZE; i++) {
+			if (!(iflbmp & BIT(i)))
+				continue;
+
+			if (req->bw == REQ_BW_ORI) {
+				iflink = rtw_get_alink_by_iflidx(dvobj, i);
+				if (!iflink)
+					continue;
+				if (parms->max_bw < ALINK_GET_ORI_BW(iflink))
+					parms->max_bw = ALINK_GET_ORI_BW(iflink);
+			} else {
+				if (parms->max_bw < cur_ie_bw[i])
+					parms->max_bw = cur_ie_bw[i];
+			}
+		}
+	}
+
+	/* sel_offset */
+	if (req->offset > REQ_OFFSET_NONE) {
+		switch (req->offset) {
+		case CHAN_OFFSET_UPPER:
+		case CHAN_OFFSET_LOWER:
+			parms->sel_offset = req->offset;
+			break;
+		default:
+			parms->sel_offset = CHAN_OFFSET_NO_EXT;
+			break;
+		}
+	} else
+		parms->sel_offset = CHAN_OFFSET_NO_EXT;
+}
+
+bool rtw_choose_bss_bchbw_iflbmp(struct dvobj_priv *dvobj
+	, u8 hwband, u32 iflbmp, const struct bss_ch_sel_req *req
+	, enum band_type *band, u8 *ch, u8 *bw, u8 *offset
+	, const char *caller)
+{
+	struct bss_choose_bchbw_parms parms;
+
+	rtw_get_bss_choose_bchbw_parms(dvobj, hwband, iflbmp, req, &parms);
+	return rtw_rfctl_choose_bchbw(dvobj_to_rfctl(dvobj)
+		, parms.sel_band, parms.sel_ch, parms.max_bw, parms.sel_offset
+		, parms.cur_band, parms.cur_ch, parms.cur_offset
+		, band, ch, bw, offset
+		, parms.by_int_info, parms.mesh_only, caller);
+}
+
+bool rtw_dfs_bss_ch_switch(struct dvobj_priv *dvobj, u8 hwband, u32 iflbmp)
+{
+	struct bss_ch_sel_req req = {REQ_BAND_NONE, REQ_CH_NONE, REQ_BW_ORI, REQ_OFFSET_NONE};
+	enum band_type band;
+	u8 ch, bw, offset;
+	bool ch_avail;
+	struct _ADAPTER_LINK *m_iflink;
+
+#ifdef CONFIG_ECSA
+	if (DEV_IS_ECSA_RUNNING(dvobj, hwband)) {
+		RTW_INFO(FUNC_HWBAND_FMT" CSA ongoing\n", FUNC_HWBAND_ARG(hwband));
+		return true;
+	}
+#endif
+
+	ch_avail = rtw_choose_bss_bchbw_iflbmp(dvobj, hwband, iflbmp, &req
+		, &band, &ch, &bw, &offset, __func__);
+	if (!ch_avail) {
+		RTW_INFO(FUNC_HWBAND_FMT" no available ch\n", FUNC_HWBAND_ARG(hwband));
+		return false;
+	}
+
+	RTW_INFO(FUNC_HWBAND_FMT" %u,%u,%u,%u is selected\n", FUNC_HWBAND_ARG(hwband)
+		, band, ch, bw, offset);
+
+	m_iflink = rtw_mi_get_ap_mesh_iflink_by_hwband(dvobj, hwband);
+	if (!m_iflink) {
+		rtw_warn_on(1);
+		return false;
+	}
+
+#ifdef CONFIG_ECSA
+	if (rtw_hal_is_csa_support(m_iflink->adapter)) {
+		struct _ADAPTER_LINK *csa_iflink = rtw_select_csa_iflink(dvobj, hwband, iflbmp);
+
+		if (csa_iflink) {
+			struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
+			u8 csa_mode = IS_RADAR_DETECTED(rfctl) ? CSA_STOP_TX : 0;
+			u8 csa_cnt = DEFAULT_CSA_CNT;
+			u8 op_class;
+			bool ret;
+
+			op_class = rtw_get_op_class_by_bchbw(band, ch, bw, offset);
+
+			ret = rtw_hal_trigger_csa_start(csa_iflink->adapter, CSA_AP_CORE_SWITCH_CH
+				, csa_mode
+				, op_class, csa_cnt, band, ch, bw, offset
+				, 0, 0, 0);
+			if (ret)
+				return true;
+		}
+	}
+#endif
+
+	/* change BSS's ch setting directly */
+	rtw_change_bss_bchbw_cmd(m_iflink->adapter, RTW_CMDF_DIRECTLY
+		, iflbmp, rtw_mi_get_lgd_sta_iflbmp_by_hwband(dvobj, hwband)
+		, band, ch, bw, offset);
+
+	return true;
+}
 
 void rtw_rfctl_dfs_init(struct rf_ctl_t *rfctl, struct registry_priv *regsty)
 {
-	rfctl->ch_sel_within_same_band = 1;
+	rfctl->ch_sel_within_same_band = CONFIG_RTW_CHSEL_BAND_OPT;
+	rfctl->ch_sel_pref_band = CONFIG_RTW_CHSEL_PREF_BAND;
+	rfctl->ch_sel_pref_ch = CONFIG_RTW_CHSEL_PREF_CH;
 
 #ifdef CONFIG_DFS_MASTER
 	rfctl->dfs_region_domain = regsty->dfs_region_domain;

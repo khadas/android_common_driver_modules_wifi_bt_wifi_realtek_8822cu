@@ -65,14 +65,14 @@ static int rtw_ro_ch_handler(_adapter *adapter, u8 *buf)
 	if (rtw_cfg80211_get_is_roch(adapter) != _TRUE)
 		goto exit;
 
-	remain_ch = (u8)ieee80211_frequency_to_channel(roch_parm->ch.center_freq);
+	remain_ch = (u8)rtw_freq2ch(roch_parm->ch.center_freq);
 	duration = roch_parm->duration;
 
 	RTW_INFO(FUNC_ADPT_FMT" ch:%u duration:%d, cookie:0x%llx, "
 		 "op_ch:%u, union_ch:%u, cur_ch:%u\n",
 		 FUNC_ADPT_ARG(adapter), remain_ch, roch_parm->duration, roch_parm->cookie,
 		 rtw_get_oper_ch(adapter), rtw_mi_get_union_chan(adapter),
-		 pmlmeext->cur_channel);
+		 adapter->mlmeextpriv.cur_channel);
 
 	if (roch_parm->wdev && roch_parm->cookie) {
 		if (prochinfo->ro_ch_wdev != roch_parm->wdev) {
@@ -418,7 +418,7 @@ static u8 get_remain_ch(_adapter *padapter)
 	remain_ch = pwdinfo->listen_channel;
 #elif defined(CONFIG_IOCTL_CFG80211)
 	if (chk_driver_interface(padapter, DRIVER_CFG80211))
-		remain_ch = ieee80211_frequency_to_channel(prochinfo->remain_on_ch_channel.center_freq);
+		remain_ch = rtw_freq2ch(prochinfo->remain_on_ch_channel.center_freq);
 	else
 		rtw_warn_on(1);
 #endif

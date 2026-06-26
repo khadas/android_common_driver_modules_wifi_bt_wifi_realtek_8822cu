@@ -1013,30 +1013,65 @@ void rtw_hal_reqtxrpt(_adapter *padapter, u8 macid)
 		padapter->hal_func.reqtxrpt(padapter, macid);
 }
 
+struct sta_info *_rtw_tx_stat_get_ongoing_sta(_adapter *adapter, bool done, const char *caller)
+{
+	struct sta_priv	*stapriv_primary = &(GET_PRIMARY_ADAPTER(adapter))->stapriv;
+	_adapter *adapter_ognl;
+	struct sta_info *sta = NULL;
+
+	enter_critical_bh(&stapriv_primary->tx_rpt_lock);
+
+	if (!stapriv_primary->gotc2h) {
+		RTW_WARN("%s: No gotc2h!\n", caller);
+		goto exit;
+	}
+
+	adapter_ognl = rtw_get_iface_by_id(adapter, stapriv_primary->c2h_adapter_id);
+	if (!adapter_ognl) {
+		RTW_WARN("%s: No adapter!\n", caller);
+		goto done;
+	}
+
+	sta = rtw_get_stainfo(&adapter_ognl->stapriv, stapriv_primary->c2h_sta_mac);
+	if (!sta) {
+		RTW_WARN("%s: No corresponding sta_info!\n", caller);
+		goto done;
+	}
+
+done:
+	if (done)
+		rtw_sctx_done(&stapriv_primary->gotc2h);
+
+exit:
+	exit_critical_bh(&stapriv_primary->tx_rpt_lock);
+
+	return sta;
+}
+
 int rtw_get_sta_tx_stat(_adapter *adapter, u8 mac_id, u8 *macaddr)
 {
 	struct sta_priv	*pstapriv_primary = &(GET_PRIMARY_ADAPTER(adapter))->stapriv;
-	struct submit_ctx *gotc2h = NULL;
+	struct submit_ctx gotc2h;
 	u8 cmd_ret;
 	int ret = _SUCCESS;
-
-	gotc2h = (struct submit_ctx *)rtw_zmalloc(sizeof(struct submit_ctx));
-	if (!gotc2h)
-		return _FAIL;
 
 	if (!adapter->hal_func.reqtxrpt) {
 		ret = RTW_NOT_SUPPORT;
 		goto exit;
 	}
 
+	enter_critical_bh(&pstapriv_primary->tx_rpt_lock);
 	if (pstapriv_primary->gotc2h != NULL) {
+		exit_critical_bh(&pstapriv_primary->tx_rpt_lock);
 		RTW_INFO("sta tx stat is processing.\n");
 		ret = RTW_BUSY;
 		goto exit;
 	}
 
-	rtw_sctx_init(gotc2h, 60);
-	pstapriv_primary->gotc2h = gotc2h;
+	rtw_sctx_init(&gotc2h, 60);
+	pstapriv_primary->gotc2h = &gotc2h;
+	exit_critical_bh(&pstapriv_primary->tx_rpt_lock);
+
 	_rtw_memcpy(pstapriv_primary->c2h_sta_mac, macaddr, ETH_ALEN);
 	pstapriv_primary->c2h_adapter_id = adapter->iface_id;
 
@@ -1045,13 +1080,9 @@ int rtw_get_sta_tx_stat(_adapter *adapter, u8 mac_id, u8 *macaddr)
 		RTW_WARN("rtw_reqtxrpt_cmd fail\n");
 		ret = _FAIL;
 	} else
-		rtw_sctx_wait(gotc2h, __func__);
+		rtw_sctx_wait(&gotc2h, __func__);
 
-	enter_critical_bh(&pstapriv_primary->tx_rpt_lock);
-	pstapriv_primary->gotc2h = NULL;
-	exit_critical_bh(&pstapriv_primary->tx_rpt_lock);
-
-	if (cmd_ret == _SUCCESS && gotc2h->status != RTW_SCTX_DONE_SUCCESS) {
+	if (cmd_ret == _SUCCESS && gotc2h.status != RTW_SCTX_DONE_SUCCESS) {
 		RTW_WARN("wait for C2H timeout, operation abort!!\n");
 		ret = _FAIL;
 	}
@@ -1059,9 +1090,11 @@ int rtw_get_sta_tx_stat(_adapter *adapter, u8 mac_id, u8 *macaddr)
 	_rtw_memset(pstapriv_primary->c2h_sta_mac, 0, ETH_ALEN);
 	pstapriv_primary->c2h_adapter_id = CONFIG_IFACE_NUMBER;
 
+	enter_critical_bh(&pstapriv_primary->tx_rpt_lock);
+	pstapriv_primary->gotc2h = NULL;
+	exit_critical_bh(&pstapriv_primary->tx_rpt_lock);
+
 exit:
-	if (gotc2h)
-		rtw_mfree(gotc2h, sizeof(struct submit_ctx));
 	return ret;
 }
 
@@ -1185,6 +1218,7 @@ void rtw_init_hal_com_default_value(PADAPTER Adapter)
 	if (pHalData->ch_switch_offload == 0)
 		pHalData->ch_switch_offload = 1;
 #endif
+	pHalData->igi_offset = regsty->igi_offset;
 }
 
 #ifdef CONFIG_FW_C2H_REG
@@ -2108,10 +2142,15 @@ exit:
 int c2h_lps_status_rpt(PADAPTER adapter, u8 *data, u8 len)
 {
 	struct pwrctrl_priv *pwrpriv = adapter_to_pwrctl(adapter);
-	struct submit_ctx *lps_sctx = &pwrpriv->lps_ack_sctx;
+	struct submit_ctx *lps_sctx = NULL;
 	u8 action = 0;
 	s8 status_code = 0;
 	int ret = _FAIL;
+
+	if (pwrpriv->wowlan_mode == _TRUE) {
+		RTW_WARN(FUNC_ADPT_FMT "It's unnecessary to check LPS ACK in WOW mode.\n", FUNC_ADPT_ARG(adapter));
+		goto exit;
+	}
 
 	if (len < LPS_STATUS_RPT_LEN) {
 		RTW_WARN("%s len(%u) < %d\n", __func__, len, LPS_STATUS_RPT_LEN);
@@ -2139,6 +2178,7 @@ int c2h_lps_status_rpt(PADAPTER adapter, u8 *data, u8 len)
 			break;
 	}
 
+	lps_sctx = &pwrpriv->lps_ack_sctx;
 	rtw_sctx_done(&lps_sctx);
 	ret = _SUCCESS;
 
@@ -2966,6 +3006,7 @@ int rtw_mbid_cam_cache_dump(void *sel, const char *fun_name, _adapter *adapter)
 	struct mbid_cam_ctl_t *mbid_cam_ctl = &dvobj->mbid_cam_ctl;
 	u8 entry_num = ATOMIC_READ(&mbid_cam_ctl->mbid_entry_num);
 	u8 max_cam_id = rtw_get_max_mbid_cam_id(adapter);
+	char mac_addr_str[MAC_FMT_LEN];
 
 	RTW_PRINT_SEL(sel, "== MBSSID CAM DUMP (%s)==\n", fun_name);
 
@@ -2977,7 +3018,7 @@ int rtw_mbid_cam_cache_dump(void *sel, const char *fun_name, _adapter *adapter)
 		if (mbid_cam_ctl->bitmap & BIT(i)) {
 			iface_id = dvobj->mbid_cam_cache[i].iface_id;
 			_RTW_PRINT_SEL(sel, "IF_ID:%d\t", iface_id);
-			_RTW_PRINT_SEL(sel, "MAC Addr:"MAC_FMT"\t", MAC_ARG(dvobj->mbid_cam_cache[i].mac_addr));
+			_RTW_PRINT_SEL(sel, "MAC Addr:%s\t", get_macaddr_str(mac_addr_str, sel, dvobj->mbid_cam_cache[i].mac_addr));
 
 			iface = dvobj->padapters[iface_id];
 			if (iface) {
@@ -3036,6 +3077,7 @@ int rtw_mbid_cam_dump(void *sel, const char *fun_name, _adapter *adapter)
 	/*_irqL irqL;*/
 	u8 i;
 	u8 mac_addr[ETH_ALEN];
+	char mac_addr_str[MAC_FMT_LEN];
 
 	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
 	struct mbid_cam_ctl_t *mbid_cam_ctl = &dvobj->mbid_cam_ctl;
@@ -3047,7 +3089,7 @@ int rtw_mbid_cam_dump(void *sel, const char *fun_name, _adapter *adapter)
 		RTW_PRINT_SEL(sel, "CAM_ID = %d\t", i);
 		_rtw_memset(mac_addr, 0, ETH_ALEN);
 		read_mbssid_cam(adapter, i, mac_addr);
-		_RTW_PRINT_SEL(sel, "MAC Addr:"MAC_FMT"\n", MAC_ARG(mac_addr));
+		_RTW_PRINT_SEL(sel, "MAC Addr:%s\n", get_macaddr_str(mac_addr_str, sel, mac_addr));
 	}
 	/*_exit_critical_bh(&mbid_cam_ctl->lock, &irqL);*/
 	return 0;
@@ -3693,6 +3735,46 @@ static void rtw_hal_tsf_update_restore(_adapter *adapter)
 		}
 	}
 #endif
+}
+
+static bool rtw_hal_tsf_update_restore_done(_adapter *adapter)
+{
+#ifdef CONFIG_MI_WITH_MBSSID_CAM
+	return true;
+#elif defined(CONFIG_TSF_SYNC_DRV_TRIGGER)
+	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
+	_adapter *iface;
+	int i;
+
+	for (i = 0; i < dvobj->iface_nums; i++) {
+		iface = dvobj->padapters[i];
+		if (!iface)
+			continue;
+
+		if (iface->mlmeextpriv.tsf_update_required && iface->mlmeextpriv.en_hw_update_tsf) {
+			#ifdef DBG_TSF_UPDATE
+			RTW_INFO("port%d("ADPT_FMT") wait for TSF update enabled...\n"
+				, iface->hw_port, ADPT_ARG(iface));
+			#endif
+			break;
+		}
+	}
+
+	return i >= dvobj->iface_nums;
+#else
+	return true;
+#endif
+}
+
+void rtw_hal_wait_tsf_update_restore_done(_adapter *adapter, u32 timeout_ms)
+{
+	systime start = rtw_get_current_time();
+
+	while (!rtw_hal_tsf_update_restore_done(adapter)) {
+		if (timeout_ms && rtw_get_passing_time_ms(start) >= timeout_ms)
+			break;
+		rtw_msleep_os(10);
+	}
 }
 
 void rtw_hal_periodic_tsf_update_chk(_adapter *adapter)
@@ -5083,11 +5165,13 @@ void rtw_hal_set_FwRsvdPage_cmd(PADAPTER padapter, PRSVDPAGE_LOC rsvdpageloc)
 			     u1H2CRsvdPageParm);
 }
 
-#ifdef CONFIG_GPIO_WAKEUP
+#if (defined(CONFIG_GPIO_WAKEUP) || defined(CONFIG_BCN_CNT))
 void rtw_hal_switch_gpio_wl_ctrl(_adapter *padapter, u8 index, u8 enable)
 {
 	PHAL_DATA_TYPE pHalData = GET_HAL_DATA(padapter);
 
+	/* The WAKEUP_GPIO_IDX pin mux of the 8723f chipset is automatically configured by the FW. */
+	/* Therefore, no manual configuration is required in the driver code for this pin. */
 	if (IS_8723D_SERIES(pHalData->version_id) || IS_8192F_SERIES(pHalData->version_id)
 		|| IS_8822B_SERIES(pHalData->version_id) || IS_8821C_SERIES(pHalData->version_id)
 		|| IS_8822C_SERIES(pHalData->version_id) || IS_8822E_SERIES(pHalData->version_id))
@@ -5107,7 +5191,9 @@ void rtw_hal_switch_gpio_wl_ctrl(_adapter *padapter, u8 index, u8 enable)
 	)
 		rtw_hal_set_hwreg(padapter, HW_SET_GPIO_WL_CTRL, (u8 *)(&enable));
 }
+#endif
 
+#ifdef CONFIG_GPIO_WAKEUP
 void rtw_hal_set_output_gpio(_adapter *padapter, u8 index, u8 outputval)
 {
 #if defined(CONFIG_RTL8192F)
@@ -5301,19 +5387,24 @@ void rtw_hal_set_mdns_ofld_cmd(PADAPTER padapter, PRSVDPAGE_LOC rsvdpageloc)
 	if ((hal_spec->wow_cap & WOW_CAP_MDNS) == 0)
 		return;
 
-	SET_H2CCMD_MDNS_OFFLOAD_EN(h2c_mdns_offload_parm, 1);
-	SET_H2CCMD_MDNS_OFFLOAD_STATE(h2c_mdns_offload_parm,
-				      mdns_ofld_info->offload_state);
-	SET_H2CCMD_MDNS_OFFLOAD_PASSTHRU_BEHAVIOR(h2c_mdns_offload_parm,
-						  mdns_ofld_info->passthru_list.passthru_behavior);
-	SET_H2CCMD_MDNS_OFFLOAD_LOC_IPV4_HEADER(h2c_mdns_offload_parm,
-						rsvdpageloc->loc_ipv4_header);
-	SET_H2CCMD_MDNS_OFFLOAD_LOC_IPV6_HEADER(h2c_mdns_offload_parm,
-						rsvdpageloc->loc_ipv6_header);
-	SET_H2CCMD_MDNS_OFFLOAD_LOC_MDNS_PROTOCOL_DATA(h2c_mdns_offload_parm,
-						       rsvdpageloc->loc_mdns_protocol_data);
-	SET_H2CCMD_MDNS_OFFLOAD_LOC_PASSTHRU_LIST(h2c_mdns_offload_parm,
-						  rsvdpageloc->loc_mdns_passthru_list);
+	SET_H2CCMD_MDNS_OFFLOAD_EN(h2c_mdns_offload_parm,
+				   mdns_ofld_info->offload_state);
+	RTW_INFO("%s: offload_en =%d \n", __func__, mdns_ofld_info->offload_state);
+
+	if (mdns_ofld_info->offload_state) {
+		/* 0 to wakeup on Rx mdns query, but will no longer be used */
+		SET_H2CCMD_MDNS_OFFLOAD_STATE(h2c_mdns_offload_parm, 1);
+		SET_H2CCMD_MDNS_OFFLOAD_PASSTHRU_BEHAVIOR(h2c_mdns_offload_parm,
+							  mdns_ofld_info->passthru_list.passthru_behavior);
+		SET_H2CCMD_MDNS_OFFLOAD_LOC_IPV4_HEADER(h2c_mdns_offload_parm,
+							rsvdpageloc->loc_ipv4_header);
+		SET_H2CCMD_MDNS_OFFLOAD_LOC_IPV6_HEADER(h2c_mdns_offload_parm,
+							rsvdpageloc->loc_ipv6_header);
+		SET_H2CCMD_MDNS_OFFLOAD_LOC_MDNS_PROTOCOL_DATA(h2c_mdns_offload_parm,
+							       rsvdpageloc->loc_mdns_protocol_data);
+		SET_H2CCMD_MDNS_OFFLOAD_LOC_PASSTHRU_LIST(h2c_mdns_offload_parm,
+							  rsvdpageloc->loc_mdns_passthru_list);
+	}
 
 	rtw_hal_fill_h2c_cmd(padapter,
 			     H2C_MDNS_OFFLOAD,
@@ -6930,7 +7021,7 @@ static void rtw_hal_ap_wow_enable(_adapter *padapter)
 	rtw_hal_switch_gpio_wl_ctrl(padapter, pwrpriv->wowlan_gpio_index, _TRUE);
 	RTW_INFO("%s: set GPIO_%d to OUTPUT %s state in ap wow suspend and %s_ACTIVE.\n",
 		 __func__, pwrpriv->wowlan_gpio_index, val8 ? "HIGH" : "LOW",
-		 pwrpriv->is_high_active ? "HIGI" : "LOW");
+		 pwrpriv->is_high_active ? "HIGH" : "LOW");
 #endif /* CONFIG_WAKEUP_GPIO_INPUT_MODE */
 #endif /* CONFIG_RTW_ONE_PIN_GPIO */
 #endif /* CONFIG_GPIO_WAKEUP */
@@ -7003,7 +7094,7 @@ static void rtw_hal_ap_wow_disable(_adapter *padapter)
 	RTW_INFO("%s: set GPIO_%d to OUTPUT %s state in ap wow resume and %s_ACTIVE.\n",
 		 __func__, pwrctl->wowlan_gpio_index, 
 		 pwrctl->wowlan_gpio_output_state ? "HIGH" : "LOW",
-		 pwrctl->is_high_active ? "HIGI" : "LOW");
+		 pwrctl->is_high_active ? "HIGH" : "LOW");
 #endif /*CONFIG_WAKEUP_GPIO_INPUT_MODE*/
 #endif /* CONFIG_RTW_ONE_PIN_GPIO */
 #endif /* CONFIG_GPIO_WAKEUP */
@@ -9819,7 +9910,7 @@ void rtw_hal_construct_sa_query(_adapter *padapter, u8* pframe, u32 *pktlen)
 	u8 enc_overhead;
 	u8 category = RTW_WLAN_CATEGORY_SA_QUERY;
 	u8 action = 0;
-	u8 tid = 0;
+	u16 tid = 0;
 
 	bssid = get_my_bssid(&pmlmeinfo->network);
 	pwlanhdr = (struct rtw_ieee80211_hdr *)pframe;
@@ -9844,7 +9935,7 @@ void rtw_hal_construct_sa_query(_adapter *padapter, u8* pframe, u32 *pktlen)
 
 	pframe = rtw_set_fixed_ie(pframe, 1, &category, pktlen);
 	pframe = rtw_set_fixed_ie(pframe, 1, &action, pktlen);
-	pframe = rtw_set_fixed_ie(pframe, 2, &tid, pktlen);
+	pframe = rtw_set_fixed_ie(pframe, 2, (unsigned char *)&tid, pktlen);
 }
 #endif
 
@@ -10487,7 +10578,9 @@ bool rtw_write_to_frame_mask_buf(_adapter *adapter, u8 idx,
 
 	if (pattern_info == NULL) {
 		RTW_ERR("[Error]: %s, pattern info is NULL\n", __func__);
+		return _FALSE;
 	}
+
 	if (idx > MAX_WKFM_CAM_NUM) {
 		RTW_ERR("[Error]: %s, pattern index is out of range\n",
 			 __func__);
@@ -11001,23 +11094,33 @@ static void rtw_hal_wow_enable(_adapter *adapter)
 	if(!no_wake)
 		rtw_hal_dl_pattern(adapter, 1);
 
-	psta = rtw_get_stainfo(&adapter->stapriv, get_bssid(pmlmepriv));
-	if (psta != NULL) {
-		#ifdef CONFIG_FW_MULTI_PORT_SUPPORT
-		adapter_to_dvobj(adapter)->dft.port_id = 0xFF;
-		adapter_to_dvobj(adapter)->dft.mac_id = 0xFF;
-		rtw_hal_set_default_port_id_cmd(adapter, psta->cmn.mac_id);
-		#endif
-		if(!no_wake)
-			rtw_sta_media_status_rpt(adapter, psta, 1);
-	} else {
+	if (!pwrctl->wowlan_pno_enable) {
+		psta = rtw_get_stainfo(&adapter->stapriv, get_bssid(pmlmepriv));
+
+		if (psta != NULL) {
+			#ifdef CONFIG_FW_MULTI_PORT_SUPPORT
+			adapter_to_dvobj(adapter)->dft.port_id = 0xFF;
+			adapter_to_dvobj(adapter)->dft.mac_id = 0xFF;
+			rtw_hal_set_default_port_id_cmd(adapter, psta->cmn.mac_id);
+			#endif
+			if(!no_wake)
+				rtw_sta_media_status_rpt(adapter, psta, 1);
+		}
 #ifdef CONFIG_FW_MULTI_PORT_SUPPORT
-		adapter_to_dvobj(adapter)->dft.port_id = 0xFF;
-		adapter_to_dvobj(adapter)->dft.mac_id = 0xFF;
-		rtw_hal_set_default_port_id_cmd(adapter, 0);
+		else {
+			if(registry_par->suspend_type == FW_IPS_WRC) {
+				adapter_to_dvobj(adapter)->dft.port_id = 0xFF;
+				adapter_to_dvobj(adapter)->dft.mac_id = 0xFF;
+				rtw_hal_set_default_port_id_cmd(adapter, 0);
+			}
+		}
 #endif /* CONFIG_FW_MULTI_PORT_SUPPORT */
-		RTW_INFO("%s: no-link case, hw port=%d\n", __func__, get_hw_port(adapter));
 	}
+#ifdef CONFIG_FW_MULTI_PORT_SUPPORT
+	else {
+		rtw_hal_set_default_port_id_cmd(adapter, 0);
+	}
+#endif /* CONFIG_FW_MULTI_PORT_SUPPORT */
 
 #if defined(CONFIG_SDIO_HCI) || defined(CONFIG_GSPI_HCI)
 	/* Enable CPWM2 only. */
@@ -11038,11 +11141,11 @@ static void rtw_hal_wow_enable(_adapter *adapter)
 			GPIO_OUTPUT_LOW);
 #else
 	val8 = (pwrctl->is_high_active == 0) ? 1 : 0;
-	rtw_hal_switch_gpio_wl_ctrl(adapter, pwrctl->wowlan_gpio_index, _TRUE);
 	rtw_hal_set_output_gpio(adapter, pwrctl->wowlan_gpio_index, val8);
+	rtw_hal_switch_gpio_wl_ctrl(adapter, pwrctl->wowlan_gpio_index, _TRUE);
 	RTW_INFO("%s: set GPIO_%d to OUTPUT %s state in wow suspend and %s_ACTIVE.\n",
 		 __func__, pwrctl->wowlan_gpio_index, val8 ? "HIGH" : "LOW",
-		 pwrctl->is_high_active ? "HIGI" : "LOW");
+		 pwrctl->is_high_active ? "HIGH" : "LOW");
 #endif /* CONFIG_WAKEUP_GPIO_INPUT_MODE */
 #endif /* CONFIG_RTW_ONE_PIN_GPIO */
 #endif /* CONFIG_GPIO_WAKEUP */
@@ -11208,8 +11311,9 @@ static void rtw_hal_wow_disable(_adapter *adapter)
 	struct registry_priv  *registry_par = &adapter->registrypriv;
 	int res;
 	u16 media_status_rpt;
-#ifdef CONFIG_GPIO_WAKEUP
-	u8 val8 = 0;
+#ifdef CONFIG_BCN_CNT
+	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
+	u8 enable = 1;
 #endif
 
 	RTW_PRINT("%s, WOWLAN_DISABLE\n", __func__);
@@ -11267,6 +11371,11 @@ static void rtw_hal_wow_disable(_adapter *adapter)
 		}
 	}
 
+#ifdef CONFIG_GTK_OL
+	if (psecuritypriv->binstallKCK_KEK && chk_need_swap_cam(adapter))
+		rtw_write8(adapter, REG_SECCFG, 0x0c);
+#endif
+
 	if (res == _FALSE) {
 		RTW_INFO("[Error]%s: disable WOW cmd fail\n!!", __func__);
 		rtw_hal_force_enable_rxdma(adapter);
@@ -11303,11 +11412,12 @@ static void rtw_hal_wow_disable(_adapter *adapter)
 		rtw_hal_set_output_gpio(adapter, pwrctl->wowlan_gpio_index,
 			GPIO_OUTPUT_LOW);
 #else
-	val8 = (pwrctl->is_high_active == 0) ? 1 : 0;
-	rtw_hal_set_output_gpio(adapter, pwrctl->wowlan_gpio_index, val8);
+	rtw_hal_set_output_gpio(adapter, pwrctl->wowlan_gpio_index
+		, pwrctl->wowlan_gpio_output_state);
 	RTW_INFO("%s: set GPIO_%d to OUTPUT %s state in wow resume and %s_ACTIVE.\n",
-		 __func__, pwrctl->wowlan_gpio_index, val8 ? "HIGH" : "LOW",
-		 pwrctl->is_high_active ? "HIGI" : "LOW");
+		 __func__, pwrctl->wowlan_gpio_index,
+		 pwrctl->wowlan_gpio_output_state ? "HIGH" : "LOW",
+		 pwrctl->is_high_active ? "HIGH" : "LOW");
 #endif /* CONFIG_WAKEUP_GPIO_INPUT_MODE */
 #endif /* CONFIG_RTW_ONE_PIN_GPIO */
 #endif /* CONFIG_GPIO_WAKEUP */
@@ -11334,6 +11444,10 @@ static void rtw_hal_wow_disable(_adapter *adapter)
 			rtw_set_bit(RTW_RECV_REORDER_WOW,
 				    &preorder_ctrl->rec_abba_rsp_ack);
 		}
+#ifdef CONFIG_BCN_CNT
+		if (dvobj->bcn_cnt_trx_switch == RX_BCN_CNT && adapter->is_first_ld_sta)
+			rtw_hal_set_hwreg(adapter, HW_VAR_RX_BCN_CNT, (u8 *)(&enable));
+#endif
 	}
 
 	rtw_hal_gate_bb(adapter, _FALSE);
@@ -11948,7 +12062,7 @@ void rtw_hal_set_wow_fw_rsvd_page(_adapter *adapter, u8 *pframe, u16 *index,
 			RSVD_PAGE_CFG("WOW-loc_csa_chset", CurtPktPageNum, *page_num);
 		}
 #ifdef CONFIG_MDNS_OFFLOAD
-		if (hal_spec->wow_cap & WOW_CAP_MDNS) {
+		if ((hal_spec->wow_cap & WOW_CAP_MDNS) && mdns_ofld_info->offload_state) {
 			int i;
 
 			/* Check mdns response exist */
@@ -13182,8 +13296,7 @@ static void _rtw_hal_set_fw_rsvd_page(_adapter *adapter, bool finished, u8 *page
 	*/
 	CurtPktPageNum = (u8)PageNum((MAX_BEACON_LEN), PageSize);
 #if defined(CONFIG_FW_HANDLE_TXBCN) || defined(CONFIG_PORT_BASED_TXBCN)
-	if (!is_wow_mode)
-		CurtPktPageNum = CurtPktPageNum * CONFIG_LIMITED_AP_NUM;
+	CurtPktPageNum = CurtPktPageNum * CONFIG_LIMITED_AP_NUM;
 #endif
 	TotalPageNum += CurtPktPageNum;
 
@@ -13503,7 +13616,7 @@ static u8 rtw_hal_set_fw_bcn_early_c2h_rpt_cmd(struct _ADAPTER *adapter, u8 enab
 					H2C_PWRMODE_LEN,
 					u1H2CSetPwrMode);
 
-	RTW_PRINT("-%s()-\n", __func__);
+	RTW_PRINT("%s -%s()-\n", enable ? "Enable" : "Disable", __func__);
 
 	return ret;
 }
@@ -13773,8 +13886,10 @@ static void hw_var_set_mlme_join(_adapter *adapter, u8 type)
 		if (rtw_mi_get_ap_num(adapter) || rtw_mi_get_mesh_num(adapter)) {
 			ResumeTxBeacon_with_reason(adapter, CTRL_TX_BCN_BY_JOIN);
 
+			#ifndef CONFIG_TSF_SYNC_DRV_TRIGGER
 			/* reset TSF 1/2 after ResumeTxBeacon */
 			rtw_write8(adapter, REG_DUAL_TSF_RST, BIT(1) | BIT(0));
+			#endif
 		}
 
 	} else if (type == 2) {
@@ -13788,8 +13903,10 @@ static void hw_var_set_mlme_join(_adapter *adapter, u8 type)
 		if (rtw_mi_get_ap_num(adapter) || rtw_mi_get_mesh_num(adapter)) {
 			ResumeTxBeacon_with_reason(adapter, CTRL_TX_BCN_BY_JOIN);
 
+			#ifndef CONFIG_TSF_SYNC_DRV_TRIGGER
 			/* reset TSF 1/2 after ResumeTxBeacon */
 			rtw_write8(adapter, REG_DUAL_TSF_RST, BIT(1) | BIT(0));
+			#endif
 		}
 	}
 
@@ -13865,6 +13982,43 @@ int rtw_hal_reset_tsf(_adapter *adapter, u8 reset_port)
 	return (loop_cnt >= 10) ? _FAIL : _SUCCESS;
 }
 #endif /* CONFIG_TSF_RESET_OFFLOAD */
+
+u32 rtw_hal_get_rand_tsf_offset(u32 hal_max_offset, u32 bcn_int)
+{
+#define TU 1024 /* 1 TU equals 1024 microseconds */
+	u32 bcn_int_us = bcn_int * TU;
+	u32 max_offset;
+	u32 base, range;
+	u32 offset, rand;
+
+	max_offset = hal_max_offset > bcn_int_us ? bcn_int_us : hal_max_offset;
+	if (max_offset >= bcn_int_us * 3 / 4) {
+		base = bcn_int_us / 2;
+		range = bcn_int_us / 4;
+	} else {
+		base = max_offset * 3 / 4;
+		range = max_offset / 4;
+	}
+
+	offset = base;
+	rand = rtw_random32() % (2 * range + 1);
+	if (rand != 0) {
+		if (rand > range)
+			offset -= (rand - range);
+		else
+			offset += rand;
+	}
+
+	RTW_INFO("%s hal_max:%u, bcn_int:%u base:%u range:%u offset:%u\n"
+		, __func__, hal_max_offset, bcn_int, base, range, offset);
+
+	if (offset > hal_max_offset) {
+		offset = hal_max_offset;
+		rtw_warn_on(1);
+	}
+
+	return offset;
+}
 
 #ifndef CONFIG_HAS_HW_VAR_CORRECT_TSF
 #ifdef CONFIG_HW_P0_TSF_SYNC
@@ -14126,6 +14280,129 @@ static void hw_var_set_correct_tsf(_adapter *adapter, u8 mlme_state)
 	/*do nothing*/
 }
 #else /* !CONFIG_MI_WITH_MBSSID_CAM*/
+#if defined(CONFIG_TSF_SYNC) || defined(CONFIG_TSF_SYNC_DRV_TRIGGER)
+#if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
+static void rtw_hal_tsf_sync(_adapter *adapter, u8 dst_port)
+{
+	u8 ori8;
+#if defined(CONFIG_RTL8192F)
+	u16 ori16;
+#endif
+
+	if (dst_port == HW_PORT0) {
+		/* disable related TSF function, if needed*/
+		ori8 = rtw_read8(adapter, REG_BCN_CTRL);
+		if (ori8 & EN_BCN_FUNCTION)
+			rtw_write8(adapter, REG_BCN_CTRL, ori8 & ~EN_BCN_FUNCTION);
+#if defined(CONFIG_RTL8192F)
+		ori16 = rtw_read16(adapter, REG_WLAN_ACT_MASK_CTRL_1);
+		if (ori16 & EN_PORT_0_FUNCTION)
+			rtw_write16(adapter, REG_WLAN_ACT_MASK_CTRL_1, ori16 & ~EN_PORT_0_FUNCTION);
+#endif
+
+		/* bcn0 = bcn1+offset */
+		rtw_write8(adapter, REG_DUAL_TSF_RST, BIT(2));
+
+		/* enable related TSF function, if needed */
+		if (ori8 & EN_BCN_FUNCTION)
+			rtw_write8(adapter, REG_BCN_CTRL, ori8);
+#if defined(CONFIG_RTL8192F)
+		if (ori16 & EN_PORT_0_FUNCTION)
+			rtw_write16(adapter, REG_WLAN_ACT_MASK_CTRL_1, ori16);
+#endif
+
+	} else if (dst_port == HW_PORT1) {
+		/* disable related TSF function, if needed */
+		ori8 = rtw_read8(adapter, REG_BCN_CTRL_1);
+		if (ori8 & EN_BCN_FUNCTION)
+			rtw_write8(adapter, REG_BCN_CTRL_1, ori8 & ~EN_BCN_FUNCTION);
+#if defined(CONFIG_RTL8192F)
+		ori16 = rtw_read16(adapter, REG_WLAN_ACT_MASK_CTRL_1);
+		if (ori16 & EN_PORT_1_FUNCTION)
+			rtw_write16(adapter, REG_WLAN_ACT_MASK_CTRL_1, ori16 & ~EN_PORT_1_FUNCTION);
+#endif
+
+		/* bcn1 = bcn0+offset */
+		rtw_write8(adapter, REG_DUAL_TSF_RST, BIT(3));
+
+		/* enable related TSF function, if needed */
+		if (ori8 & EN_BCN_FUNCTION)
+			rtw_write8(adapter, REG_BCN_CTRL_1, ori8);
+#if defined(CONFIG_RTL8192F)
+		if (ori16 & EN_PORT_1_FUNCTION)
+			rtw_write16(adapter, REG_WLAN_ACT_MASK_CTRL_1, ori16);
+#endif
+
+	} else {
+		RTW_ERR("%s unsupported port:%u", __func__, dst_port);
+		rtw_warn_on(1);
+	}
+}
+#endif /* defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE) */
+#endif /* defined(CONFIG_TSF_SYNC) || defined(CONFIG_TSF_SYNC_DRV_TRIGGER) */
+
+#ifdef CONFIG_TSF_SYNC_DRV_TRIGGER
+static void hw_var_set_correct_tsf(_adapter *adapter, u8 mlme_act)
+{
+#if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
+	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
+	bool sync = false;
+	_adapter *m_if = NULL;
+
+	switch (mlme_act) {
+	case MLME_ACTION_NONE:
+		/* watch dog */
+		if (DEV_AP_NUM(dvobj) || DEV_MESH_NUM(dvobj))
+			if (DEV_STA_LD_NUM(dvobj)) {
+				m_if = rtw_mi_get_ap_mesh_iface_by_hwband(dvobj, HW_BAND_MAX);
+				sync = true;
+			}
+		break;
+
+	case MLME_STA_CONNECTED:
+		if (DEV_AP_NUM(dvobj) || DEV_MESH_NUM(dvobj)) {
+			m_if = rtw_mi_get_ap_mesh_iface_by_hwband(dvobj, HW_BAND_MAX);
+			sync = true;
+		}
+		break;
+
+	case MLME_AP_STARTED:
+	case MLME_MESH_STARTED:
+		if (DEV_STA_LD_NUM(dvobj)) {
+			m_if = adapter;
+			sync = true;
+		}
+		break;
+
+	default:
+		RTW_ERR(FUNC_ADPT_FMT" unexpected mlme_act:%u\n", FUNC_ADPT_ARG(adapter), mlme_act);
+		rtw_warn_on(1);
+		break;
+	}
+
+	if (0)
+		RTW_INFO(FUNC_ADPT_FMT " mlme_act:%u ap_num:%u mesh_num:%u sta_ld_num:%u sync:%d\n"
+			, FUNC_ADPT_ARG(adapter), mlme_act, DEV_AP_NUM(dvobj), DEV_MESH_NUM(dvobj)
+			, DEV_STA_LD_NUM(dvobj), sync);
+	if (!sync)
+		return;
+
+	if (!m_if) {
+		RTW_ERR(FUNC_ADPT_FMT" mlme_act:%u sync but no m_if\n", FUNC_ADPT_ARG(adapter), mlme_act);
+		rtw_warn_on(1);
+		return;
+	}
+
+	if (m_if->hw_port != HW_PORT0) {
+		RTW_ERR(FUNC_ADPT_FMT" mlme_act:%u sync but m_if->hw_port != HW_PORT0\n", FUNC_ADPT_ARG(adapter), mlme_act);
+		rtw_warn_on(1);
+		return;
+	}
+
+	rtw_hal_tsf_sync(adapter, HW_PORT0);
+#endif
+}
+#else
 static void rtw_hal_correct_tsf(_adapter *padapter, u8 hw_port, u64 tsf)
 {
 	if (hw_port == HW_PORT0) {
@@ -14206,10 +14483,7 @@ static void hw_var_set_correct_tsf(_adapter *adapter, u8 mlme_state)
 						, __func__, ADPT_ARG(iface), iface->hw_port);
 				#endif	/* CONFIG_TSF_RESET_OFFLOAD*/
 				#ifdef CONFIG_TSF_SYNC
-				if(iface->hw_port == HW_PORT0)
-					rtw_write8(iface, REG_DUAL_TSF_RST, rtw_read8(iface, REG_DUAL_TSF_RST) | BIT(2));
-				else if(iface->hw_port == HW_PORT1)
-					rtw_write8(iface, REG_DUAL_TSF_RST, rtw_read8(iface, REG_DUAL_TSF_RST) | BIT(3));
+				rtw_hal_tsf_sync(iface, iface->hw_port);
 				#endif
 			}
 			#endif /* CONFIG_AP_MODE */
@@ -14220,6 +14494,7 @@ static void hw_var_set_correct_tsf(_adapter *adapter, u8 mlme_state)
 		|| (mlmeinfo->state & 0x03) == WIFI_FW_AP_STATE)
 		ResumeTxBeacon_with_reason(adapter, CTRL_TX_BCN_BY_CORRECT_TSF);
 }
+#endif /* CONFIG_TSF_SYNC_DRV_TRIGGER */
 #endif /*#ifdef CONFIG_MI_WITH_MBSSID_CAM*/
 #endif /*#ifdef CONFIG_HW_P0_TSF_SYNC*/
 #endif /*#ifndef CONFIG_HAS_HW_VAR_CORRECT_TSF*/
@@ -14385,6 +14660,10 @@ void rtw_lps_state_chk(_adapter *adapter, u8 ps_mode)
 
 	if (ps_mode == PS_MODE_ACTIVE) {
 #ifdef CONFIG_LPS_ACK
+		/* It's unnecessary to check LPS ACK in WOW mode. */
+		if (pwrpriv->wowlan_mode == _TRUE)
+			return;
+
 		if (rtw_sctx_wait(&pwrpriv->lps_ack_sctx, __func__)) {
 			if (pwrpriv->lps_ack_status > 0) {
 				psta = rtw_get_stainfo(pstapriv, pmlmeinfo->network.MacAddress);
@@ -15451,10 +15730,12 @@ void rtw_dump_rx_dframe_info(_adapter *padapter, void *sel)
 	struct sta_priv *pstapriv = &padapter->stapriv;
 	struct sta_info *psta;
 	struct sta_recv_dframe_info *psta_dframe_info;
+	struct dm_struct *podmpriv = adapter_to_phydm(padapter);
 	int i, j;
 	_list	*plist, *phead;
 	u8 bc_addr[ETH_ALEN] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 	u8 null_addr[ETH_ALEN] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+	char mac_addr_str[MAC_FMT_LEN];
 
 	if (precvpriv->store_law_data_flag) {
 
@@ -15475,7 +15756,17 @@ void rtw_dump_rx_dframe_info(_adapter *padapter, void *sel)
 					    && (_rtw_memcmp(psta->cmn.mac_addr, adapter_mac_addr(padapter), ETH_ALEN)  !=  _TRUE)) {
 
 						RTW_PRINT_SEL(sel, "==============================\n");
-						RTW_PRINT_SEL(sel, "macaddr =" MAC_FMT "\n", MAC_ARG(psta->cmn.mac_addr));
+						RTW_PRINT_SEL(sel, "macaddr =%s\n", get_macaddr_str(mac_addr_str, sel, psta->cmn.mac_addr));
+						RTW_PRINT_SEL(sel, "\n");
+						RTW_PRINT_SEL(sel, "Beacon:\n");
+
+						for (rf_path = 0; rf_path < hal_spec->rf_reg_path_num; rf_path++) {
+							if (!(GET_HAL_RX_PATH_BMP(padapter) & BIT(rf_path)))
+									continue;
+
+							RTW_PRINT_SEL(sel, "RF_PATH_%d  RSSI:%d(dBm)\n",
+								 rf_path, translate_percentage_to_dbm(podmpriv->phy_dbg_info.phystatus_statistic_avg.rssi_beacon_avg[rf_path]));
+						}
 
 						for (j = 0; j < DBG_RX_DFRAME_RAW_DATA_TYPES; j++) {
 							if (j == DBG_RX_DFRAME_RAW_DATA_UC) {
@@ -15811,7 +16102,7 @@ void rtw_dump_cur_efuse(PADAPTER padapter)
 
 
 #ifdef CONFIG_EFUSE_CONFIG_FILE
-u32 Hal_readPGDataFromConfigFile(PADAPTER padapter)
+static u32 Hal_readPGDataFromConfigFile(PADAPTER padapter)
 {
 	HAL_DATA_TYPE *hal_data = GET_HAL_DATA(padapter);
 	u32 ret = _FALSE;
@@ -15861,6 +16152,36 @@ u32 Hal_ReadMACAddrFromFile(PADAPTER padapter, u8 *mac_addr)
 	return ret;
 }
 #endif /* CONFIG_EFUSE_CONFIG_FILE */
+
+bool hal_check_alternate_pg_src(PADAPTER padapter)
+{
+	bool ret = false;
+#ifdef CONFIG_EFUSE_CONFIG_FILE
+	struct registry_priv *regsty = adapter_to_regsty(padapter);
+	bool both_invalid = false;
+
+	if (regsty->efuse_file_en_mode >= EFUSE_FILE_ENM_PREF_SW) {
+		if (Hal_readPGDataFromConfigFile(padapter) != _SUCCESS) {
+			if (check_phy_efuse_tx_power_info_valid(padapter) == _FALSE)
+				both_invalid = true;
+		} else
+			ret = true;
+
+	} else if (regsty->efuse_file_en_mode >= EFUSE_FILE_ENM_PREF_HW) {
+		if (check_phy_efuse_tx_power_info_valid(padapter) == _FALSE) {
+			if (Hal_readPGDataFromConfigFile(padapter) != _SUCCESS)
+				both_invalid = true;
+			else
+				ret = true;
+		}
+	}
+
+	if (both_invalid)
+		RTW_WARN("invalid phy efuse and read from file fail, will use driver default!!\n");
+#endif
+
+	return ret;
+}
 
 int hal_config_macaddr(_adapter *adapter, bool autoload_fail)
 {
@@ -16049,7 +16370,6 @@ void rtw_set_usb_agg_by_mode_normal(_adapter *padapter, u8 cur_wireless_mode)
 		remainder = MAX_RECVBUF_SZ % (4 * 1024);
 		quotient = (u8)(MAX_RECVBUF_SZ >> 12);
 
-#ifdef CONFIG_PLATFORM_I386_PC
 		if (quotient > 5) {
 			pHalData->rxagg_usb_size = 0x6;
 			pHalData->rxagg_usb_timeout = 0x10;
@@ -16062,25 +16382,13 @@ void rtw_set_usb_agg_by_mode_normal(_adapter *padapter, u8 cur_wireless_mode)
 				pHalData->rxagg_usb_timeout = 0x10;
 			}
 		}
-#else
-		/* Avoid the Synopsys USB host receive buffer size limit */
-		if (quotient > 4)
-			pHalData->rxagg_usb_size = 0x4;
-		pHalData->rxagg_usb_timeout = 0x10;
-#endif
-
 #else /* !CONFIG_PREALLOC_RX_SKB_BUFFER */
-#ifdef CONFIG_PLATFORM_I386_PC
 		if (0x6 != pHalData->rxagg_usb_size || 0x10 != pHalData->rxagg_usb_timeout) {
 			pHalData->rxagg_usb_size = 0x6;
 			pHalData->rxagg_usb_timeout = 0x10;
 			rtw_write16(padapter, REG_RXDMA_AGG_PG_TH,
 				pHalData->rxagg_usb_size | (pHalData->rxagg_usb_timeout << 8));
 		}
-#else
-		/* Avoid the Synopsys USB host receive buffer size limit */
-		rtw_write16(padapter, REG_RXDMA_AGG_PG_TH, 0x1004);
-#endif
 #endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
 
 	} else if (cur_wireless_mode >= WIRELESS_11_24N
@@ -16092,7 +16400,6 @@ void rtw_set_usb_agg_by_mode_normal(_adapter *padapter, u8 cur_wireless_mode)
 		remainder = MAX_RECVBUF_SZ % (4 * 1024);
 		quotient = (u8)(MAX_RECVBUF_SZ >> 12);
 
-#ifdef CONFIG_PLATFORM_I386_PC
 		if (quotient > 5) {
 			pHalData->rxagg_usb_size = 0x5;
 			pHalData->rxagg_usb_timeout = 0x20;
@@ -16105,24 +16412,13 @@ void rtw_set_usb_agg_by_mode_normal(_adapter *padapter, u8 cur_wireless_mode)
 				pHalData->rxagg_usb_timeout = 0x10;
 			}
 		}
-#else
-		/* Avoid the Synopsys USB host receive buffer size limit */
-		if (quotient > 4)
-			pHalData->rxagg_usb_size = 0x4;
-		pHalData->rxagg_usb_timeout = 0x10;
-#endif
 #else /* !CONFIG_PREALLOC_RX_SKB_BUFFER */
-#ifdef CONFIG_PLATFORM_I386_PC
 		if ((0x5 != pHalData->rxagg_usb_size) || (0x20 != pHalData->rxagg_usb_timeout)) {
 			pHalData->rxagg_usb_size = 0x5;
 			pHalData->rxagg_usb_timeout = 0x20;
 			rtw_write16(padapter, REG_RXDMA_AGG_PG_TH,
 				pHalData->rxagg_usb_size | (pHalData->rxagg_usb_timeout << 8));
 		}
-#else
-		/* Avoid the Synopsys USB host receive buffer size limit */
-		rtw_write16(padapter, REG_RXDMA_AGG_PG_TH, 0x1004);
-#endif
 #endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
 
 	} else {
@@ -16192,18 +16488,10 @@ void dm_DynamicUsbTxAgg(_adapter *padapter, u8 from_timer)
 		if ((pHalData->rxagg_mode == RX_AGG_USB) && (check_fwstate(pmlmepriv, WIFI_ASOC_STATE) == _TRUE)) {
 			if (pdvobjpriv->traffic_stat.cur_tx_tp > 2 && pdvobjpriv->traffic_stat.cur_rx_tp < 30)
 				rtw_write16(padapter , REG_RXDMA_AGG_PG_TH , 0x1010);
-#ifdef CONFIG_PLATFORM_I386_PC
 			else if (pdvobjpriv->traffic_stat.last_tx_bytes > 220000 && pdvobjpriv->traffic_stat.cur_rx_tp < 30)
 				rtw_write16(padapter , REG_RXDMA_AGG_PG_TH , 0x1006);
 			else
 				rtw_write16(padapter, REG_RXDMA_AGG_PG_TH, 0x2005); /* dmc agg th 20K */
-#else
-			/* Avoid the Synopsys USB host receive buffer size limit */
-			else if (pdvobjpriv->traffic_stat.last_tx_bytes > 220000 && pdvobjpriv->traffic_stat.cur_rx_tp < 30)
-				rtw_write16(padapter , REG_RXDMA_AGG_PG_TH , 0x1004);
-			else
-				rtw_write16(padapter, REG_RXDMA_AGG_PG_TH, 0x2004); /* dmc agg th 20K */
-#endif
 
 			/* RTW_INFO("TX_TP=%u, RX_TP=%u\n", pdvobjpriv->traffic_stat.cur_tx_tp, pdvobjpriv->traffic_stat.cur_rx_tp); */
 		}
@@ -17266,25 +17554,13 @@ void ResumeTxBeacon_with_reason(_adapter *padapter, enum ctrl_tx_bcn_reason reas
 #endif
 	/* TBTT hold time: 0x540[19:8] */
 #ifdef	CONFIG_NARROWBAND_SUPPORTING
-	if (padapter->registrypriv.rtw_nb_config == RTW_NB_CONFIG_WIDTH_10) {
-		rtw_write8(padapter, REG_TBTT_PROHIBIT , 0x8);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME_10M & 0xFF);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
-			(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_10M >> 8));
-
-	} else if (padapter->registrypriv.rtw_nb_config == RTW_NB_CONFIG_WIDTH_5) {
-		rtw_write8(padapter, REG_TBTT_PROHIBIT , 0xf);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME_5M & 0xFF);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
-			(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_5M >> 8));
-
-	} else
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
-	{
+	if (padapter->registrypriv.rtw_nb_config == RTW_NB_CONFIG_WIDTH_10)
+		rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, 0xc8);
+	else
+#endif
 		rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME & 0xFF);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
-			(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME >> 8));
-	}
+	rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
+		(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME >> 8));
 }
 
 void StopTxBeacon_with_reason(_adapter *padapter, enum ctrl_tx_bcn_reason reason)
@@ -17298,22 +17574,9 @@ void StopTxBeacon_with_reason(_adapter *padapter, enum ctrl_tx_bcn_reason reason
 	}
 
 	/* TBTT hold time: 0x540[19:8] */
-#ifdef	CONFIG_NARROWBAND_SUPPORTING
-	if (padapter->registrypriv.rtw_nb_config == RTW_NB_CONFIG_WIDTH_10) {
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME_10M & 0xFF);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
-			(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_10M >> 8));
-	} else if (padapter->registrypriv.rtw_nb_config == RTW_NB_CONFIG_WIDTH_5) {
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME_5M & 0xFF);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
-			(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_5M >> 8));
-	} else
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
-	{
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME_STOP_BCN & 0xFF);
-		rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
-			(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_STOP_BCN >> 8));
-	}
+	rtw_write8(padapter, REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME_STOP_BCN & 0xFF);
+	rtw_write8(padapter, REG_TBTT_PROHIBIT + 2,
+		(rtw_read8(padapter, REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_STOP_BCN >> 8));
 }
 
 void ResumeTxBeacon(_adapter *padapter)
@@ -17886,6 +18149,75 @@ bool rtw_assert_protsel_macsleep(_adapter *padapter, u32 addr, u8 len)
 void rtw_leave_protsel_macsleep(_adapter *padapter)
 {
 	rtw_leave_protsel(&padapter->dvobj->protsel_macsleep);
+}
+#endif
+
+#ifdef CONFIG_BCN_CNT
+void rtw_hal_set_rx_bcn_cnt(_adapter *padapter, u8 enable, u8 gpio_high_active, u8 gpio_input_en, u8 input_for_low)
+{
+	u8 bcn_cnt_param[H2C_BCN_CNT_LEN] = {0};
+	u8 gpio_num = BCN_CNT_GPIO_IDX;
+	u8 gpio_pulse_cnt = 1, gpio_pulse_en = 1;
+	u8 gpio_duration = 5, gpio_duration_unit = 1;
+	u8 ret = _FAIL;
+
+	SET_H2CCMD_RX_BCN_CNT_EN(bcn_cnt_param, enable);
+	SET_H2CCMD_RX_BCN_CNT_ACTIVE(bcn_cnt_param, gpio_high_active);
+	SET_H2CCMD_RX_BCN_CNT_INPUT_EN(bcn_cnt_param, gpio_input_en);
+	SET_H2CCMD_RX_BCN_CNT_INPUT_LOW(bcn_cnt_param, input_for_low);
+	SET_H2CCMD_RX_BCN_CNT_PORTID(bcn_cnt_param, padapter->hw_port);
+	SET_H2CCMD_RX_BCN_CNT_GPIO_NUM(bcn_cnt_param, gpio_num);
+	SET_H2CCMD_RX_BCN_CNT_PULSE_CNT(bcn_cnt_param, gpio_pulse_cnt);
+	SET_H2CCMD_RX_BCN_CNT_PULSE_EN(bcn_cnt_param, gpio_pulse_en);
+	SET_H2CCMD_RX_BCN_CNT_GPIO_DURATION(bcn_cnt_param, gpio_duration);
+	SET_H2CCMD_RX_BCN_CNT_GPIO_DURATION_UNIT(bcn_cnt_param, gpio_duration_unit);
+
+	ret = rtw_hal_fill_h2c_cmd(padapter, H2C_RX_BCN_CNT, H2C_BCN_CNT_LEN, bcn_cnt_param);
+
+	RTW_INFO("%s: ret %d\n", __func__, ret);
+}
+
+void rtw_hal_set_tx_bcn_cnt(_adapter *padapter, u8 enable, u8 gpio_high_active, u8 gpio_input_en, u8 input_for_low)
+{
+	u8 bcn_cnt_param[H2C_BCN_CNT_LEN] = {0};
+	u8 gpio_num = BCN_CNT_GPIO_IDX;
+	u8 gpio_pulse_cnt = 1, gpio_pulse_en = 1;
+	u8 gpio_duration = 5, gpio_duration_unit = 1;
+	u8 ret = _FAIL;
+
+	SET_H2CCMD_TX_BCN_CNT_EN(bcn_cnt_param, enable);
+	SET_H2CCMD_TX_BCN_CNT_ACTIVE(bcn_cnt_param, gpio_high_active);
+	SET_H2CCMD_TX_BCN_CNT_INPUT_EN(bcn_cnt_param, gpio_input_en);
+	SET_H2CCMD_TX_BCN_CNT_INPUT_LOW(bcn_cnt_param, input_for_low);
+	SET_H2CCMD_TX_BCN_CNT_MBSSID(bcn_cnt_param, 0);
+	SET_H2CCMD_TX_BCN_CNT_GPIO_NUM(bcn_cnt_param, gpio_num);
+	SET_H2CCMD_TX_BCN_CNT_PULSE_CNT(bcn_cnt_param, gpio_pulse_cnt);
+	SET_H2CCMD_TX_BCN_CNT_PULSE_EN(bcn_cnt_param, gpio_pulse_en);
+	SET_H2CCMD_TX_BCN_CNT_GPIO_DURATION(bcn_cnt_param, gpio_duration);
+	SET_H2CCMD_TX_BCN_CNT_GPIO_DURATION_UNIT(bcn_cnt_param, gpio_duration_unit);
+
+	ret = rtw_hal_fill_h2c_cmd(padapter, H2C_TX_BCN_CNT, H2C_BCN_CNT_LEN, bcn_cnt_param);
+
+	RTW_INFO("%s: ret %d\n", __func__, ret);
+}
+
+void c2h_txbcn_tsf_hdl(_adapter *adapter, u8 *data, u8 len)
+{
+	struct dvobj_priv *dvobj = adapter_to_dvobj(GET_PRIMARY_ADAPTER(adapter));
+	_adapter *ap_iface = NULL;
+	int i = 0;
+
+	for (i = 0; i < dvobj->iface_nums; i++) {
+		ap_iface = dvobj->padapters[i];
+		if(ap_iface->is_first_ap)
+			break;
+	}
+
+	if (data && ap_iface->is_first_ap) {
+		ap_iface->bcn_cntpriv.bcn_ts = rtw_sptime_get_raw();
+		ap_iface->bcn_cntpriv.bcn_tsf = RTW_GET_LE64(data);
+	}
+
 }
 #endif
 

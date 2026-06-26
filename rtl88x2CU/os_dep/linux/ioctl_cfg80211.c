@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- * Copyright(c) 2007 - 2021 Realtek Corporation.
+ * Copyright(c) 2007 - 2025 Realtek Corporation.
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of version 2 of the GNU General Public License as
@@ -192,9 +192,9 @@ u8 rtw_cfg80211_ch_switch_notify(_adapter *adapter, u8 ch, u8 bw, u8 offset,
 	u8 ret = _SUCCESS;
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
-	struct cfg80211_chan_def chdef = {0};
+	struct cfg80211_chan_def chdef;
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	u16 punct_bitmap = 0; /*TBD*/
 #endif
 
@@ -204,11 +204,9 @@ u8 rtw_cfg80211_ch_switch_notify(_adapter *adapter, u8 ch, u8 bw, u8 offset,
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0))
 	if (started) {
-#if defined(CONFIG_AMLOGIC_KERNEL_VERSION)
-		_cfg80211_ch_switch_started_notify(adapter->pnetdev, &chdef, 0, 0, false);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
 		cfg80211_ch_switch_started_notify(adapter->pnetdev, &chdef, 0, 0, false);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 		cfg80211_ch_switch_started_notify(adapter->pnetdev, &chdef, 0, 0, false, punct_bitmap);
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
 		cfg80211_ch_switch_started_notify(adapter->pnetdev, &chdef, 0, 0, false);
@@ -233,11 +231,9 @@ u8 rtw_cfg80211_ch_switch_notify(_adapter *adapter, u8 ch, u8 bw, u8 offset,
 	if (!rtw_cfg80211_allow_ch_switch_notify(adapter))
 		goto exit;
 
-#if defined(CONFIG_AMLOGIC_KERNEL_VERSION)
-	_cfg80211_ch_switch_notify(adapter->pnetdev, &chdef, 0);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
 	cfg80211_ch_switch_notify(adapter->pnetdev, &chdef, 0);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	cfg80211_ch_switch_notify(adapter->pnetdev, &chdef, 0, punct_bitmap);
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2))
 	cfg80211_ch_switch_notify(adapter->pnetdev, &chdef, 0);
@@ -292,36 +288,46 @@ void rtw_5g_rates_init(struct ieee80211_rate *rates)
 	);
 }
 
-struct ieee80211_supported_band *rtw_spt_band_alloc(BAND_TYPE band)
+struct rtw_nl80211_band_data {
+	enum nl80211_band band;
+	u8 n_ch;
+	u8 n_rate;
+};
+
+static const struct rtw_nl80211_band_data _rtw_band_to_nl80211_band_data[] = {
+	[BAND_ON_24G]	= {NL80211_BAND_2GHZ, MAX_CHANNEL_NUM_2G, RTW_G_RATES_NUM},
+#if CONFIG_IEEE80211_BAND_5GHZ
+	[BAND_ON_5G]	= {NL80211_BAND_5GHZ, MAX_CHANNEL_NUM_5G, RTW_A_RATES_NUM},
+#endif
+#if CONFIG_IEEE80211_BAND_6GHZ && (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
+	[BAND_ON_6G]	= {NL80211_BAND_6GHZ, MAX_CHANNEL_NUM_6G, RTW_A_RATES_NUM},
+#endif
+	[BAND_MAX]	= {NUM_NL80211_BANDS, 0, 0},
+};
+
+#define rtw_band_to_nl80211_band_data(band) (((band) < BAND_MAX) ? &_rtw_band_to_nl80211_band_data[(band)] : &_rtw_band_to_nl80211_band_data[(BAND_MAX)])
+
+struct ieee80211_supported_band *rtw_spt_band_alloc(enum band_type band)
 {
 	struct ieee80211_supported_band *spt_band = NULL;
-	int n_channels, n_bitrates;
+	const struct rtw_nl80211_band_data *band_data = rtw_band_to_nl80211_band_data(band);
 
-	if (rtw_band_to_nl80211_band(band) == NUM_NL80211_BANDS)
-		goto exit;
-
-	if (band == BAND_ON_2_4G) {
-		n_channels = MAX_CHANNEL_NUM_2G;
-		n_bitrates = RTW_G_RATES_NUM;
-	} else if (band == BAND_ON_5G) {
-		n_channels = MAX_CHANNEL_NUM_5G;
-		n_bitrates = RTW_A_RATES_NUM;
-	} else
+	if (band_data->n_ch == 0)
 		goto exit;
 
 	spt_band = (struct ieee80211_supported_band *)rtw_zmalloc(
 		sizeof(struct ieee80211_supported_band)
-		+ sizeof(struct ieee80211_channel) * n_channels
-		+ sizeof(struct ieee80211_rate) * n_bitrates
+		+ sizeof(struct ieee80211_channel) * band_data->n_ch
+		+ sizeof(struct ieee80211_rate) * band_data->n_rate
 	);
 	if (!spt_band)
 		goto exit;
 
 	spt_band->channels = (struct ieee80211_channel *)(((u8 *)spt_band) + sizeof(struct ieee80211_supported_band));
-	spt_band->bitrates = (struct ieee80211_rate *)(((u8 *)spt_band->channels) + sizeof(struct ieee80211_channel) * n_channels);
-	spt_band->band = rtw_band_to_nl80211_band(band);
-	spt_band->n_channels = n_channels;
-	spt_band->n_bitrates = n_bitrates;
+	spt_band->bitrates = (struct ieee80211_rate *)(((u8 *)spt_band->channels) + sizeof(struct ieee80211_channel) * band_data->n_ch);
+	spt_band->band = band_data->band;
+	spt_band->n_channels = band_data->n_ch;
+	spt_band->n_bitrates = band_data->n_rate;
 
 exit:
 	return spt_band;
@@ -329,23 +335,16 @@ exit:
 
 void rtw_spt_band_free(struct ieee80211_supported_band *spt_band)
 {
-	u32 size = 0;
+	u32 size;
 
 	if (!spt_band)
 		return;
 
-	if (spt_band->band == NL80211_BAND_2GHZ) {
-		size = sizeof(struct ieee80211_supported_band)
-			+ sizeof(struct ieee80211_channel) * MAX_CHANNEL_NUM_2G
-			+ sizeof(struct ieee80211_rate) * RTW_G_RATES_NUM;
-	} else if (spt_band->band == NL80211_BAND_5GHZ) {
-		size = sizeof(struct ieee80211_supported_band)
-			+ sizeof(struct ieee80211_channel) * MAX_CHANNEL_NUM_5G
-			+ sizeof(struct ieee80211_rate) * RTW_A_RATES_NUM;
-	} else {
+	size = sizeof(struct ieee80211_supported_band)
+		+ sizeof(struct ieee80211_channel) * spt_band->n_channels
+		+ sizeof(struct ieee80211_rate) * spt_band->n_bitrates;
 
-	}
-	rtw_mfree((u8 *)spt_band, size);
+	rtw_mfree(spt_band, size);
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
@@ -872,6 +871,11 @@ void rtw_cfg80211_indicate_connect(_adapter *padapter)
 	}
 #endif /* CONFIG_P2P */
 
+	_enter_critical_bh(&pwdev_priv->connect_req_lock, &irqL);
+	if (pwdev_priv->bss)
+		goto skip_check_bss;
+	_exit_critical_bh(&pwdev_priv->connect_req_lock, &irqL);
+
 	if (check_fwstate(pmlmepriv, WIFI_MONITOR_STATE) != _TRUE) {
 		WLAN_BSSID_EX  *pnetwork = &(padapter->mlmeextpriv.mlmext_info.network);
 		struct wlan_network *scanned = pmlmepriv->cur_network_scanned;
@@ -896,10 +900,7 @@ void rtw_cfg80211_indicate_connect(_adapter *padapter)
 				scanned->network.Ssid.Ssid, MAC_ARG(scanned->network.MacAddress),
 				pnetwork->Ssid.Ssid, MAC_ARG(pnetwork->MacAddress)
 			);
-			if (pnetwork->Ssid.Ssid == NULL) {
-				rtw_warn_on(1);
-				return;
-			}
+			rtw_warn_on(1);
 		}
 	}
 
@@ -908,6 +909,7 @@ check_bss:
 		RTW_PRINT(FUNC_ADPT_FMT" BSS not found !!\n", FUNC_ADPT_ARG(padapter));
 
 	_enter_critical_bh(&pwdev_priv->connect_req_lock, &irqL);
+skip_check_bss:
 
 	if (rtw_to_roam(padapter) > 0) {
 		#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 39) || defined(COMPAT_KERNEL_RELEASE)
@@ -923,9 +925,9 @@ check_bss:
 		#endif
 
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
-		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0) || defined(CONFIG_MLD_KERNEL_PATCH)
+		#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 		roam_info.links[0].bssid = cur_network->network.MacAddress;
-		#else	
+		#else
 		roam_info.bssid = cur_network->network.MacAddress;
 		#endif
 		roam_info.req_ie = pmlmepriv->assoc_req + sizeof(struct rtw_ieee80211_hdr_3addr) + 2;
@@ -958,13 +960,15 @@ check_bss:
 		RTW_INFO("pwdev->sme_state(b)=%d\n", pwdev->sme_state);
 		#endif
 
-		if (check_fwstate(pmlmepriv, WIFI_MONITOR_STATE) != _TRUE)
-			rtw_cfg80211_connect_result(pwdev, cur_network->network.MacAddress
+		if (check_fwstate(pmlmepriv, WIFI_MONITOR_STATE) != _TRUE) {
+			rtw_cfg80211_connect_bss(pwdev, cur_network->network.MacAddress, pwdev_priv->bss
 				, pmlmepriv->assoc_req + sizeof(struct rtw_ieee80211_hdr_3addr) + 2
 				, pmlmepriv->assoc_req_len - sizeof(struct rtw_ieee80211_hdr_3addr) - 2
 				, pmlmepriv->assoc_rsp + sizeof(struct rtw_ieee80211_hdr_3addr) + 6
 				, pmlmepriv->assoc_rsp_len - sizeof(struct rtw_ieee80211_hdr_3addr) - 6
 				, WLAN_STATUS_SUCCESS, GFP_ATOMIC);
+			pwdev_priv->bss = NULL;
+		}
 		#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 11, 0) || defined(COMPAT_KERNEL_RELEASE)
 		RTW_INFO("pwdev->sme_state(a)=%d\n", pwdev->sme_state);
 		#endif
@@ -1723,7 +1727,7 @@ exit:
 }
 
 static int cfg80211_rtw_add_key(struct wiphy *wiphy, struct net_device *ndev
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	, int link_id
 #endif
 	, u8 key_index
@@ -1744,13 +1748,13 @@ static int cfg80211_rtw_add_key(struct wiphy *wiphy, struct net_device *ndev
 #endif /* CONFIG_TDLS */
 
 	if (mac_addr)
-		RTW_INFO(FUNC_NDEV_FMT" adding key for %pM\n", FUNC_NDEV_ARG(ndev), mac_addr);
+		RTW_INFO(FUNC_NDEV_FMT" adding key for " MAC_FMT "\n", FUNC_NDEV_ARG(ndev), MAC_ARG(mac_addr));
 	RTW_INFO(FUNC_NDEV_FMT" cipher=0x%x\n", FUNC_NDEV_ARG(ndev), params->cipher);
 	RTW_INFO(FUNC_NDEV_FMT" key_len=%d, key_index=%d\n", FUNC_NDEV_ARG(ndev), params->key_len, key_index);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
 	RTW_INFO(FUNC_NDEV_FMT" pairwise=%d\n", FUNC_NDEV_ARG(ndev), pairwise);
 #endif
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	RTW_INFO(FUNC_NDEV_FMT" link_id=%d\n", FUNC_NDEV_ARG(ndev), link_id);
 #endif
 
@@ -1891,7 +1895,7 @@ addkey_end:
 }
 
 static int cfg80211_rtw_get_key(struct wiphy *wiphy, struct net_device *ndev
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	, int link_id
 #endif
 	, u8 keyid
@@ -1927,7 +1931,7 @@ static int cfg80211_rtw_get_key(struct wiphy *wiphy, struct net_device *ndev
 	struct key_params params;
 	int ret = -ENOENT;
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	RTW_INFO(FUNC_NDEV_FMT" link_id=%d\n", FUNC_NDEV_ARG(ndev), link_id);
 #endif
 
@@ -2086,7 +2090,7 @@ exit:
 }
 
 static int cfg80211_rtw_del_key(struct wiphy *wiphy, struct net_device *ndev
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	, int link_id
 #endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
@@ -2098,8 +2102,11 @@ static int cfg80211_rtw_del_key(struct wiphy *wiphy, struct net_device *ndev
 	_adapter *padapter = (_adapter *)rtw_netdev_priv(ndev);
 	struct security_priv *psecuritypriv = &padapter->securitypriv;
 
-	RTW_INFO(FUNC_NDEV_FMT" key_index=%d, addr=%pM\n", FUNC_NDEV_ARG(ndev), key_index, mac_addr);
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+	if(mac_addr)
+		RTW_INFO(FUNC_NDEV_FMT" key_index=%d, addr=" MAC_FMT "\n", FUNC_NDEV_ARG(ndev), key_index, MAC_ARG(mac_addr));
+	else
+		RTW_INFO(FUNC_NDEV_FMT" key_index=%d, addr=NULL\n", FUNC_NDEV_ARG(ndev), key_index);
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	RTW_INFO(FUNC_NDEV_FMT" link_id=%d\n", FUNC_NDEV_ARG(ndev), link_id);
 #endif
 
@@ -2112,7 +2119,7 @@ static int cfg80211_rtw_del_key(struct wiphy *wiphy, struct net_device *ndev
 }
 
 static int cfg80211_rtw_set_default_key(struct wiphy *wiphy, struct net_device *ndev
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	, int link_id
 #endif
 	, u8 key_index
@@ -2142,7 +2149,7 @@ static int cfg80211_rtw_set_default_key(struct wiphy *wiphy, struct net_device *
 		SET_DEF_KEY_PARAM_ARG_2_6_38
 	);
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	RTW_INFO(FUNC_NDEV_FMT" link_id=%d\n", FUNC_NDEV_ARG(ndev), link_id);
 #endif
 
@@ -2167,7 +2174,7 @@ static int cfg80211_rtw_set_default_key(struct wiphy *wiphy, struct net_device *
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 30))
 int cfg80211_rtw_set_default_mgmt_key(struct wiphy *wiphy, struct net_device *ndev
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	, int link_id
 #endif
 	, u8 key_index)
@@ -2180,7 +2187,7 @@ int cfg80211_rtw_set_default_mgmt_key(struct wiphy *wiphy, struct net_device *nd
 		"\n", FUNC_NDEV_ARG(ndev)
 		SET_DEF_KEY_PARAM_ARG
 	);
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	RTW_INFO(FUNC_NDEV_FMT" link_id=%d\n", FUNC_NDEV_ARG(ndev), link_id);
 #endif
 
@@ -2507,6 +2514,12 @@ static int cfg80211_rtw_get_station(struct wiphy *wiphy,
 			sinfo->tx_failed = psta->sta_stats.tx_fail_cnt_sum;
 			sinfo->tx_retries = psta->sta_stats.tx_retry_cnt_sum;
 		}
+#ifdef CONFIG_RTW_ANDROID
+		else {
+			sinfo->filled |= STATION_INFO_TX_FAILED;
+			sinfo->tx_failed = 0;
+		}
+#endif /* CONFIG_RTW_ANDROID */
 #endif
 	}
 
@@ -2559,6 +2572,9 @@ static int cfg80211_rtw_change_iface(struct wiphy *wiphy,
 #endif
 	int ret = 0;
 	u8 change = _FALSE;
+
+	if (rtw_is_du_ndev(wiphy, ndev))
+		return -EOPNOTSUPP;
 
 	RTW_INFO(FUNC_NDEV_FMT" type=%d, hw_port:%d\n", FUNC_NDEV_ARG(ndev), type, padapter->hw_port);
 
@@ -2834,7 +2850,7 @@ exit:
 
 static void _rtw_cfg80211_surveydone_event_callback(_adapter *padapter, struct cfg80211_scan_request *scan_req)
 {
-	struct rtw_chset *chset = adapter_to_chset(padapter);
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(padapter);
 	_irqL	irqL;
 	_list					*plist, *phead;
 	struct	mlme_priv	*pmlmepriv = &(padapter->mlmepriv);
@@ -2843,7 +2859,6 @@ static void _rtw_cfg80211_surveydone_event_callback(_adapter *padapter, struct c
 	struct rtw_wdev_priv *pwdev_priv = adapter_wdev_data(padapter);
 	struct cfg80211_ssid target_ssid;
 	u8 target_wps_scan = 0;
-	u8 ch;
 
 #ifdef CONFIG_DEBUG_CFG80211
 	RTW_INFO("%s\n", __func__);
@@ -2868,13 +2883,12 @@ static void _rtw_cfg80211_surveydone_event_callback(_adapter *padapter, struct c
 			break;
 
 		pnetwork = LIST_CONTAINOR(plist, struct wlan_network, list);
-		ch = pnetwork->network.Configuration.DSConfig;
 
 		/* report network only if the current channel set contains the channel to which this network belongs */
-		if (rtw_chset_search_ch(chset, ch) >= 0
-			&& rtw_mlme_band_check(padapter, ch) == _TRUE
+		if (rtw_network_chk_opch_status(rfctl, pnetwork)
+			&& rtw_network_chk_regu_ies(rfctl, pnetwork)
+			&& rtw_mlme_band_check(padapter, BSS_EX_OP_CH(&pnetwork->network)) == _TRUE
 			&& _TRUE == rtw_validate_ssid(&(pnetwork->network.Ssid))
-			&& !rtw_chset_is_ch_non_ocp(chset, ch)
 		) {
 			if (target_wps_scan)
 				rtw_cfg80211_clear_wps_sr_of_non_target_bss(padapter, pnetwork, &target_ssid);
@@ -3005,13 +3019,35 @@ static int rtw_cfg80211_set_probe_req_wpsp2pie(_adapter *padapter, char *buf, in
 
 }
 
+static u8 rtw_cfg80211_scan_via_auto_scan(_adapter *adapter, struct cfg80211_scan_request *request)
+{
+	struct rtw_wdev_priv *wdev_priv;
+	u8 ret = _FALSE;
+
+	if (rtw_is_adapter_up(adapter) == _FALSE)
+		goto exit;
+
+	if (!MLME_IS_SCAN(adapter))
+		goto exit;
+
+	wdev_priv = adapter_wdev_data(adapter);
+	_rtw_spinlock_bh(&wdev_priv->scan_req_lock);
+	if (!wdev_priv->scan_request) { /* auto scan */
+		wdev_priv->scan_request = request;
+		ret = _TRUE;
+	}
+	_rtw_spinunlock_bh(&wdev_priv->scan_req_lock);
+
+exit:
+	return ret;
+}
+
 #ifdef CONFIG_CONCURRENT_MODE
-u8 rtw_cfg80211_scan_via_buddy(_adapter *padapter, struct cfg80211_scan_request *request)
+static u8 rtw_cfg80211_scan_via_buddy(_adapter *padapter, struct cfg80211_scan_request *request)
 {
 	int i;
 	u8 ret = _FALSE;
 	_adapter *iface = NULL;
-	_irqL	irqL;
 	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
 	struct rtw_wdev_priv *pwdev_priv = adapter_wdev_data(padapter);
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
@@ -3035,18 +3071,18 @@ u8 rtw_cfg80211_scan_via_buddy(_adapter *padapter, struct cfg80211_scan_request 
 			continue;
 
 		buddy_wdev_priv = adapter_wdev_data(iface);
-		_enter_critical_bh(&pwdev_priv->scan_req_lock, &irqL);
-		_enter_critical_bh(&buddy_wdev_priv->scan_req_lock, &irqL);
+		_rtw_spinlock_bh(&pwdev_priv->scan_req_lock);
+		_rtw_spinlock_bh(&buddy_wdev_priv->scan_req_lock);
 		if (buddy_wdev_priv->scan_request) {
 			pmlmepriv->scanning_via_buddy_intf = _TRUE;
-			_enter_critical_bh(&pmlmepriv->lock, &irqL);
+			_rtw_spinlock_bh(&pmlmepriv->lock);
 			set_fwstate(pmlmepriv, WIFI_UNDER_SURVEY);
-			_exit_critical_bh(&pmlmepriv->lock, &irqL);
+			_rtw_spinunlock_bh(&pmlmepriv->lock);
 			pwdev_priv->scan_request = request;
 			ret = _TRUE;
 		}
-		_exit_critical_bh(&buddy_wdev_priv->scan_req_lock, &irqL);
-		_exit_critical_bh(&pwdev_priv->scan_req_lock, &irqL);
+		_rtw_spinunlock_bh(&buddy_wdev_priv->scan_req_lock);
+		_rtw_spinunlock_bh(&pwdev_priv->scan_req_lock);
 
 		if (ret == _TRUE)
 			goto exit;
@@ -3060,7 +3096,6 @@ void rtw_cfg80211_indicate_scan_done_for_buddy(_adapter *padapter, bool bscan_ab
 {
 	int i;
 	_adapter *iface = NULL;
-	_irqL	irqL;
 	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
 	struct mlme_priv *mlmepriv;
 	struct rtw_wdev_priv *wdev_priv;
@@ -3077,14 +3112,14 @@ void rtw_cfg80211_indicate_scan_done_for_buddy(_adapter *padapter, bool bscan_ab
 			wdev_priv = adapter_wdev_data(iface);
 
 			indicate_buddy_scan = _FALSE;
-			_enter_critical_bh(&wdev_priv->scan_req_lock, &irqL);
+			_rtw_spinlock_bh(&wdev_priv->scan_req_lock);
 			if (mlmepriv->scanning_via_buddy_intf == _TRUE) {
 				mlmepriv->scanning_via_buddy_intf = _FALSE;
 				clr_fwstate(mlmepriv, WIFI_UNDER_SURVEY);
 				if (wdev_priv->scan_request)
 					indicate_buddy_scan = _TRUE;
 			}
-			_exit_critical_bh(&wdev_priv->scan_req_lock, &irqL);
+			_rtw_spinunlock_bh(&wdev_priv->scan_req_lock);
 
 			if (indicate_buddy_scan == _TRUE) {
 				rtw_cfg80211_surveydone_event_callback(iface);
@@ -3121,6 +3156,10 @@ static int cfg80211_rtw_scan(struct wiphy *wiphy
 #ifdef CONFIG_P2P
 	struct wifidirect_info *pwdinfo;
 #endif /* CONFIG_P2P */
+#ifdef DBG_CONFIG_ERROR_RESET
+	HAL_DATA_TYPE *pHalData = NULL;
+	struct sreset_priv *psrtpriv = NULL;
+#endif
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 6, 0))
 	wdev = request->wdev;
@@ -3144,6 +3183,16 @@ static int cfg80211_rtw_scan(struct wiphy *wiphy
 	wdev = ndev_to_wdev(ndev);
 #endif
 
+#ifdef DBG_CONFIG_ERROR_RESET
+	pHalData = GET_HAL_DATA(padapter);
+	psrtpriv = &pHalData->srestpriv;
+
+	psrtpriv->user_cmd_running = _TRUE;
+	if (psrtpriv->silent_reset_inprogress) {
+		ret = -EBUSY;
+		goto exit;
+	}
+#endif
 	pwdev_priv = adapter_wdev_data(padapter);
 	pmlmepriv = &padapter->mlmepriv;
 #ifdef CONFIG_P2P
@@ -3167,8 +3216,6 @@ static int cfg80211_rtw_scan(struct wiphy *wiphy
 	}
 #endif
 
-
-#if 1
 	ssc_chk = rtw_sitesurvey_condition_check(padapter, _TRUE);
 
 	if (ssc_chk == SS_DENY_MP_MODE)
@@ -3229,8 +3276,6 @@ bypass_p2p_chk:
 		case SS_DENY_BLOCK_SCAN :
 		case SS_DENY_SELF_AP_UNDER_WPS :
 		case SS_DENY_SELF_AP_UNDER_LINKING :
-		case SS_DENY_SELF_AP_UNDER_SURVEY :
-		case SS_DENY_SELF_STA_UNDER_SURVEY :
 		#ifdef CONFIG_CONCURRENT_MODE
 		case SS_DENY_BUDDY_UNDER_LINK_WPS :
 		#endif
@@ -3253,16 +3298,17 @@ bypass_p2p_chk:
 			ret = -EBUSY;
 			goto check_need_indicate_scan_done;
 
+		case SS_DENY_SELF_AP_UNDER_SURVEY:
+		case SS_DENY_SELF_STA_UNDER_SURVEY:
+			if (rtw_cfg80211_scan_via_auto_scan(padapter, request) == _FALSE)
+				need_indicate_scan_done = _TRUE;
+			goto check_need_indicate_scan_done;
+
 		#ifdef CONFIG_CONCURRENT_MODE
-		case SS_DENY_BUDDY_UNDER_SURVEY :
-			{
-				bool scan_via_buddy = rtw_cfg80211_scan_via_buddy(padapter, request);
-
-				if (scan_via_buddy == _FALSE)
-					need_indicate_scan_done = _TRUE;
-
-				goto check_need_indicate_scan_done;
-			}
+		case SS_DENY_BUDDY_UNDER_SURVEY:
+			if (rtw_cfg80211_scan_via_buddy(padapter, request) == _FALSE)
+				need_indicate_scan_done = _TRUE;
+			goto check_need_indicate_scan_done;
 		#endif
 
 		default :
@@ -3277,142 +3323,6 @@ bypass_p2p_chk:
 		need_indicate_scan_done = _TRUE;
 		goto check_need_indicate_scan_done;
 	}
-
-#else
-
-
-#ifdef CONFIG_MP_INCLUDED
-	if (rtw_mp_mode_check(padapter)) {
-		RTW_INFO("MP mode block Scan request\n");
-		ret = -EPERM;
-		goto exit;
-	}
-#endif
-
-#ifdef CONFIG_P2P
-	if (pwdinfo->driver_interface == DRIVER_CFG80211) {
-		if (request->n_ssids && ssids
-			&& _rtw_memcmp(ssids[0].ssid, "DIRECT-", 7)
-			&& rtw_get_p2p_ie((u8 *)request->ie, request->ie_len, NULL, NULL)
-		) {
-			if (rtw_p2p_chk_state(pwdinfo, P2P_STATE_NONE))
-				rtw_p2p_enable(padapter, P2P_ROLE_DEVICE);
-			else {
-				rtw_p2p_set_pre_state(pwdinfo, rtw_p2p_state(pwdinfo));
-				#ifdef CONFIG_DEBUG_CFG80211
-				RTW_INFO("%s, role=%d, p2p_state=%d\n", __func__, rtw_p2p_role(pwdinfo), rtw_p2p_state(pwdinfo));
-				#endif
-			}
-			rtw_p2p_set_state(pwdinfo, P2P_STATE_LISTEN);
-
-			if (request->n_channels == 3 &&
-				request->channels[0]->hw_value == 1 &&
-				request->channels[1]->hw_value == 6 &&
-				request->channels[2]->hw_value == 11
-			)
-				social_channel = 1;
-		}
-	}
-#endif /*CONFIG_P2P*/
-
-	if (request->ie && request->ie_len > 0)
-		rtw_cfg80211_set_probe_req_wpsp2pie(padapter, (u8 *)request->ie, request->ie_len);
-
-#ifdef CONFIG_RTW_REPEATER_SON
-	if (padapter->rtw_rson_scanstage == RSON_SCAN_PROCESS) {
-		RTW_INFO(FUNC_ADPT_FMT" blocking scan for under rson scanning process\n", FUNC_ADPT_ARG(padapter));
-		need_indicate_scan_done = _TRUE;
-		goto check_need_indicate_scan_done;
-	}
-#endif
-
-	if (adapter_wdev_data(padapter)->block_scan == _TRUE) {
-		RTW_INFO(FUNC_ADPT_FMT" wdev_priv.block_scan is set\n", FUNC_ADPT_ARG(padapter));
-		need_indicate_scan_done = _TRUE;
-		goto check_need_indicate_scan_done;
-	}
-
-	rtw_ps_deny(padapter, PS_DENY_SCAN);
-	ps_denied = _TRUE;
-	if (_FAIL == rtw_pwr_wakeup(padapter)) {
-		need_indicate_scan_done = _TRUE;
-		goto check_need_indicate_scan_done;
-	}
-
-	if (rtw_is_scan_deny(padapter)) {
-		RTW_INFO(FUNC_ADPT_FMT	": scan deny\n", FUNC_ADPT_ARG(padapter));
-#ifdef CONFIG_NOTIFY_SCAN_ABORT_WITH_BUSY
-		ret = -EBUSY;
-		goto exit;
-#else
-		need_indicate_scan_done = _TRUE;
-		goto check_need_indicate_scan_done;
-#endif
-	}
-
-	/* check fw state*/
-	if (check_fwstate(pmlmepriv, WIFI_AP_STATE) == _TRUE) {
-
-#ifdef CONFIG_DEBUG_CFG80211
-		RTW_INFO(FUNC_ADPT_FMT" under WIFI_AP_STATE\n", FUNC_ADPT_ARG(padapter));
-#endif
-
-		if (check_fwstate(pmlmepriv, WIFI_UNDER_WPS | WIFI_UNDER_SURVEY | WIFI_UNDER_LINKING) == _TRUE) {
-			RTW_INFO("%s, fwstate=0x%x\n", __func__, pmlmepriv->fw_state);
-
-			if (check_fwstate(pmlmepriv, WIFI_UNDER_WPS))
-				RTW_INFO("AP mode process WPS\n");
-
-			need_indicate_scan_done = _TRUE;
-			goto check_need_indicate_scan_done;
-		}
-	}
-
-	if (check_fwstate(pmlmepriv, WIFI_UNDER_SURVEY) == _TRUE) {
-		RTW_INFO("%s, fwstate=0x%x\n", __func__, pmlmepriv->fw_state);
-		need_indicate_scan_done = _TRUE;
-		goto check_need_indicate_scan_done;
-	} else if (check_fwstate(pmlmepriv, WIFI_UNDER_LINKING) == _TRUE) {
-		RTW_INFO("%s, fwstate=0x%x\n", __func__, pmlmepriv->fw_state);
-		ret = -EBUSY;
-		goto check_need_indicate_scan_done;
-	}
-
-#ifdef CONFIG_CONCURRENT_MODE
-	if (rtw_mi_buddy_check_fwstate(padapter, WIFI_UNDER_LINKING | WIFI_UNDER_WPS)) {
-		RTW_INFO("%s exit due to buddy_intf's mlme state under linking or wps\n", __func__);
-		need_indicate_scan_done = _TRUE;
-		goto check_need_indicate_scan_done;
-
-	} else if (rtw_mi_buddy_check_fwstate(padapter, WIFI_UNDER_SURVEY)) {
-		bool scan_via_buddy = rtw_cfg80211_scan_via_buddy(padapter, request);
-
-		if (scan_via_buddy == _FALSE)
-			need_indicate_scan_done = _TRUE;
-
-		goto check_need_indicate_scan_done;
-	}
-#endif /* CONFIG_CONCURRENT_MODE */
-
-#ifdef RTW_BUSY_DENY_SCAN
-	/*
-	 * busy traffic check
-	 * Rules:
-	 * 1. If (scan interval <= BUSY_TRAFFIC_SCAN_DENY_PERIOD) always allow
-	 *    scan, otherwise goto rule 2.
-	 * 2. Deny scan if any interface is busy, otherwise allow scan.
-	 */
-	if (pmlmepriv->lastscantime
-	    && (rtw_get_passing_time_ms(pmlmepriv->lastscantime) >
-		registry_par->scan_interval_thr)
-	    && rtw_mi_busy_traffic_check(padapter)) {
-		RTW_WARN(FUNC_ADPT_FMT ": scan abort!! BusyTraffic\n",
-			 FUNC_ADPT_ARG(padapter));
- 		need_indicate_scan_done = _TRUE;
-		goto check_need_indicate_scan_done;
-	}
-#endif /* RTW_BUSY_DENY_SCAN */
-#endif
 
 #ifdef CONFIG_P2P
 	if (!rtw_p2p_chk_state(pwdinfo, P2P_STATE_NONE) && !rtw_p2p_chk_state(pwdinfo, P2P_STATE_IDLE)) {
@@ -3430,7 +3340,7 @@ bypass_p2p_chk:
 		ret = -ENOMEM;
 		goto exit;
 	}
-	rtw_init_sitesurvey_parm(padapter, parm);
+	rtw_init_sitesurvey_parm(parm);
 
 	/* parsing request ssids, n_ssids */
 	for (i = 0; i < request->n_ssids && ssids && i < RTW_SSID_SCAN_AMOUNT; i++) {
@@ -3505,6 +3415,9 @@ exit:
 #endif
 	if (parm)
 		rtw_mfree(parm, sizeof(struct sitesurvey_parm));
+#ifdef DBG_CONFIG_ERROR_RESET
+	psrtpriv->user_cmd_running = _FALSE;
+#endif
 	return ret;
 }
 
@@ -4157,13 +4070,23 @@ bool rtw_cfg80211_is_connect_requested(_adapter *adapter)
 static int _rtw_disconnect(struct wiphy *wiphy, struct net_device *ndev)
 {
 	_adapter *padapter = (_adapter *)rtw_netdev_priv(ndev);
-
+	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
+	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
+	_adapter *roch_iface = NULL;
 
 	/* if(check_fwstate(&padapter->mlmepriv, WIFI_ASOC_STATE)) */
 	{
+#ifdef CONFIG_LAYER2_ROAMING
+		dequeuq_roam_pkt(padapter, TRUE);
+#endif
 		rtw_scan_abort(padapter);
 		rtw_join_abort_timeout(padapter, 300);
 		LeaveAllPowerSaveMode(padapter);
+		roch_iface = rtw_cfg80211_get_iface_is_roch(padapter);
+		if (roch_iface) {
+			_cancel_timer_ex(&roch_iface->rochinfo.remain_on_ch_timer);
+			rtw_cancel_roch_cmd(roch_iface, 0, NULL, RTW_CMDF_WAIT_ACK);
+		}
 		rtw_disassoc_cmd(padapter, 500, RTW_CMDF_WAIT_ACK);
 #ifdef CONFIG_RTW_REPEATER_SON
 		rtw_rson_do_disconnect(padapter);
@@ -4183,6 +4106,10 @@ static int _rtw_disconnect(struct wiphy *wiphy, struct net_device *ndev)
 		*/
 		rtw_indicate_disconnect(padapter, 0, _TRUE);
 		#endif
+
+		pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+		pmlmeinfo->disconnect_code = DISCONNECTION_BY_SYSTEM_DUE_TO_HIGH_LAYER_COMMAND;
+		pmlmeinfo->wifi_reason_code = WLAN_REASON_DEAUTH_LEAVING;
 
 		rtw_pwr_wakeup(padapter);
 	}
@@ -4252,14 +4179,29 @@ static int cfg80211_rtw_connect(struct wiphy *wiphy, struct net_device *ndev,
 	struct rtw_wdev_priv *pwdev_priv = adapter_wdev_data(padapter);
 	struct mlme_priv *pmlmepriv = &(padapter->mlmepriv);
 	_irqL irqL;
+#ifdef DBG_CONFIG_ERROR_RESET
+	HAL_DATA_TYPE	*pHalData = NULL;
+	struct sreset_priv *psrtpriv = NULL;
+
+	pHalData = GET_HAL_DATA(padapter);
+	psrtpriv = &pHalData->srestpriv;
+
+	psrtpriv->user_cmd_running = _TRUE;
+
+	if (psrtpriv->silent_reset_inprogress) {
+		wait_for_completion_timeout(&psrtpriv->sreset_done, msecs_to_jiffies(3000));
+		RTW_INFO(FUNC_NDEV_FMT" - sreset done\n", FUNC_NDEV_ARG(ndev));
+	}
+#endif
 
 #if (RTW_CFG80211_BLOCK_STA_DISCON_EVENT & RTW_CFG80211_BLOCK_DISCON_WHEN_CONNECT)
 	rtw_wdev_set_not_indic_disco(pwdev_priv, 1);
 #endif
 
 	RTW_INFO("=>"FUNC_NDEV_FMT" - Start to Connection\n", FUNC_NDEV_ARG(ndev));
-	RTW_INFO("privacy=%d, key=%p, key_len=%d, key_idx=%d, auth_type=%d\n",
-		sme->privacy, sme->key, sme->key_len, sme->key_idx, sme->auth_type);
+	RTW_INFO("privacy=%d, key=%p, key_len=%d, key_idx=%d, auth_type=%d, bss_type=%u\n",
+		 sme->privacy, sme->key, sme->key_len, sme->key_idx, sme->auth_type,
+		 pwdev_priv->rtw_wdev->conn_bss_type);
 
 	if (rtw_check_connect_sae_compat(sme)) {
 		sme->auth_type = (int)MLME_AUTHTYPE_SAE;
@@ -4274,7 +4216,7 @@ static int cfg80211_rtw_connect(struct wiphy *wiphy, struct net_device *ndev,
 		goto exit;
 	}
 
-       if (check_fwstate(pmlmepriv, WIFI_ASOC_STATE | WIFI_UNDER_LINKING) == _TRUE) {
+	if (check_fwstate(pmlmepriv, WIFI_ASOC_STATE | WIFI_UNDER_LINKING) == _TRUE) {
 
 		_rtw_disconnect(wiphy, ndev);
 		RTW_INFO("%s disconnect before connecting! fw_state=0x%x\n",
@@ -4442,7 +4384,7 @@ static int cfg80211_rtw_connect(struct wiphy *wiphy, struct net_device *ndev,
 
 	ret = rtw_cfg80211_set_cipher(psecuritypriv, sme->crypto.cipher_group, _FALSE);
 	if (ret < 0)
-		return ret;
+		goto exit;
 
 	if (sme->crypto.n_akm_suites) {
 		ret = rtw_cfg80211_set_key_mgt(psecuritypriv, sme->crypto.akm_suites[0]);
@@ -4487,10 +4429,16 @@ static int cfg80211_rtw_connect(struct wiphy *wiphy, struct net_device *ndev,
 	}
 
 	pwdev_priv->connect_req = (struct cfg80211_connect_params *)rtw_malloc(sizeof(*pwdev_priv->connect_req));
-	if (pwdev_priv->connect_req)
+	if (pwdev_priv->connect_req) {
 		_rtw_memcpy(pwdev_priv->connect_req, sme, sizeof(*pwdev_priv->connect_req));
-	else
+		pwdev_priv->bss = rtw_get_bss(adapter_to_wiphy(padapter), sme->channel,
+					      sme->bssid, sme->ssid, sme->ssid_len,
+					      Ndis802_11Infrastructure, sme->privacy);
+		if (!pwdev_priv->bss)
+			RTW_WARN(FUNC_NDEV_FMT ": fail to get bss reference!\n", FUNC_NDEV_ARG(ndev));
+	} else {
 		RTW_WARN(FUNC_NDEV_FMT" alloc connect_req fail\n", FUNC_NDEV_ARG(ndev));
+	}
 
 	_exit_critical_bh(&pwdev_priv->connect_req_lock, &irqL);
 
@@ -4506,7 +4454,9 @@ exit:
 #if (RTW_CFG80211_BLOCK_STA_DISCON_EVENT & RTW_CFG80211_BLOCK_DISCON_WHEN_CONNECT)
 	rtw_wdev_set_not_indic_disco(pwdev_priv, 0);
 #endif
-
+#ifdef DBG_CONFIG_ERROR_RESET
+	psrtpriv->user_cmd_running = _FALSE;
+#endif
 	return ret;
 }
 
@@ -4514,6 +4464,20 @@ static int cfg80211_rtw_disconnect(struct wiphy *wiphy, struct net_device *ndev,
 				   u16 reason_code)
 {
 	_adapter *padapter = (_adapter *)rtw_netdev_priv(ndev);
+#ifdef DBG_CONFIG_ERROR_RESET
+	HAL_DATA_TYPE	*pHalData = NULL;
+	struct sreset_priv *psrtpriv = NULL;
+
+	pHalData = GET_HAL_DATA(padapter);
+	psrtpriv = &pHalData->srestpriv;
+
+	psrtpriv->user_cmd_running = _TRUE;
+
+	if (psrtpriv->silent_reset_inprogress) {
+		wait_for_completion_timeout(&psrtpriv->sreset_done, msecs_to_jiffies(3000));
+		RTW_INFO(FUNC_NDEV_FMT" - sreset done\n", FUNC_NDEV_ARG(ndev));
+	}
+#endif
 
 	RTW_INFO(FUNC_NDEV_FMT" - Start to Disconnect\n", FUNC_NDEV_ARG(ndev));
 
@@ -4536,6 +4500,10 @@ static int cfg80211_rtw_disconnect(struct wiphy *wiphy, struct net_device *ndev,
 #endif
 
 	RTW_INFO(FUNC_NDEV_FMT" return 0\n", FUNC_NDEV_ARG(ndev));
+
+#ifdef DBG_CONFIG_ERROR_RESET
+	psrtpriv->user_cmd_running = _FALSE;
+#endif
 	return 0;
 }
 
@@ -4621,6 +4589,9 @@ exit:
 static int cfg80211_rtw_get_txpower(struct wiphy *wiphy,
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
 	struct wireless_dev *wdev,
+#endif
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0))
+	unsigned int link_id,
 #endif
 	int *dbm)
 {
@@ -4816,7 +4787,7 @@ static int rtw_cfg80211_monitor_if_xmit_entry(struct sk_buff *skb, struct net_de
 
 	rtw_mstat_update(MSTAT_TYPE_SKB, MSTAT_ALLOC_SUCCESS, skb->truesize);
 
-	if (adapter_is_tx_blocked_by_ch_waiting(padapter))
+	if (adapter_regu_block_tx(padapter))
 		goto fail;
 
 	if (unlikely(skb->len < sizeof(struct ieee80211_radiotap_header)))
@@ -5316,13 +5287,19 @@ static int	cfg80211_rtw_del_beacon(struct wiphy *wiphy, struct net_device *ndev)
 	return 0;
 }
 #else
-static int rtw_cfg80211_set_beacon_ies(struct net_device *net, const u8 *head,
-				       int head_len, const u8 *tail, int tail_len);
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
+#define cfg80211_ap_settings_to_ieee80211_channel(s) (s)->chandef.chan
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 6, 0))
+#define cfg80211_ap_settings_to_ieee80211_channel(s) (s)->channel
+#endif
+
 static int cfg80211_rtw_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 		struct cfg80211_ap_settings *settings)
 {
 	int ret = 0;
 	_adapter *adapter = (_adapter *)rtw_netdev_priv(ndev);
+	WLAN_BSSID_EX *pbss_network = &adapter->mlmepriv.cur_network.network;
 
 	RTW_INFO(FUNC_NDEV_FMT" hidden_ssid:%d, auth_type:%d\n", FUNC_NDEV_ARG(ndev),
 		settings->hidden_ssid, settings->auth_type);
@@ -5351,13 +5328,17 @@ static int cfg80211_rtw_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 	rtw_mi_buddy_set_scan_deny(adapter, 300);
 
 	adapter->mlmeextpriv.mlmext_info.hidden_ssid_mode = settings->hidden_ssid;
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 6, 0))
+	if (cfg80211_ap_settings_to_ieee80211_channel(settings)) {
+		struct ieee80211_channel *chan = cfg80211_ap_settings_to_ieee80211_channel(settings);
+
+		pbss_network->Configuration.DSConfig = chan->hw_value;
+	}
+#endif
+
 	ret = rtw_add_beacon(adapter, settings->beacon.head, settings->beacon.head_len,
 		settings->beacon.tail, settings->beacon.tail_len);
-
-	rtw_cfg80211_set_beacon_ies(ndev, settings->beacon.head,
-				    settings->beacon.head_len,
-				    settings->beacon.tail,
-				    settings->beacon.tail_len);
 
 #ifdef CONFIG_RTW_80211R_AP
 	rtw_ft_update_assocresp_ies(ndev, settings);
@@ -5371,7 +5352,6 @@ static int cfg80211_rtw_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 	}
 
 	if (settings->ssid && settings->ssid_len) {
-		WLAN_BSSID_EX *pbss_network = &adapter->mlmepriv.cur_network.network;
 		WLAN_BSSID_EX *pbss_network_ext = &adapter->mlmeextpriv.mlmext_info.network;
 
 		if (0)
@@ -5425,82 +5405,6 @@ exit:
 	return ret;
 }
 
-
-static int rtw_cfg80211_check_beacon_ies(struct net_device *net, const u8 *head,
-					 int head_len, const u8 *tail,
-					 int tail_len)
-{
-	int ret = 2;
-	_adapter *padapter = (_adapter *)rtw_netdev_priv(net);
-	struct mlme_priv *pmlmepriv = &(padapter->mlmepriv);
-
-	if (pmlmepriv->beacon_head_ie &&
-	    (pmlmepriv->beacon_head_ie_len == head_len)) {
-		if (_rtw_memcmp(pmlmepriv->beacon_head_ie, head, head_len) ==
-		    _TRUE)
-			ret--;
-	}
-	if (pmlmepriv->beacon_tail_ie &&
-	    (pmlmepriv->beacon_tail_ie_len == tail_len)) {
-		if (_rtw_memcmp(pmlmepriv->beacon_tail_ie, tail, tail_len) ==
-		    _TRUE)
-			ret--;
-	}
-	return ret;
-}
-
-static int rtw_cfg80211_set_beacon_ies(struct net_device *net, const u8 *head,
-				       int head_len, const u8 *tail,
-				       int tail_len)
-{
-	int ret = 0;
-	_adapter *padapter = (_adapter *)rtw_netdev_priv(net);
-	struct mlme_priv *pmlmepriv = &(padapter->mlmepriv);
-
-	RTW_INFO("%s, len(head, tail)=(%d, %d)\n", __func__, head_len,
-		 tail_len);
-
-	if (pmlmepriv->beacon_head_ie) {
-		u32 free_len = pmlmepriv->beacon_head_ie_len;
-
-		pmlmepriv->beacon_head_ie_len = 0;
-		rtw_mfree(pmlmepriv->beacon_head_ie, free_len);
-		pmlmepriv->beacon_head_ie = NULL;
-	}
-
-	if (head_len) {
-		pmlmepriv->beacon_head_ie = rtw_malloc(head_len);
-		if (pmlmepriv->beacon_head_ie == NULL) {
-			RTW_INFO("%s()-%d: rtw_malloc() ERROR!\n", __FUNCTION__,
-				 __LINE__);
-			return -EINVAL;
-		}
-		_rtw_memcpy(pmlmepriv->beacon_head_ie, head, head_len);
-		pmlmepriv->beacon_head_ie_len = head_len;
-	}
-
-	if (pmlmepriv->beacon_tail_ie) {
-		u32 free_len = pmlmepriv->beacon_tail_ie_len;
-
-		pmlmepriv->beacon_tail_ie_len = 0;
-		rtw_mfree(pmlmepriv->beacon_tail_ie, free_len);
-		pmlmepriv->beacon_tail_ie = NULL;
-	}
-
-	if (tail_len) {
-		pmlmepriv->beacon_tail_ie = rtw_malloc(tail_len);
-		if (pmlmepriv->beacon_tail_ie == NULL) {
-			RTW_INFO("%s()-%d: rtw_malloc() ERROR!\n", __FUNCTION__,
-				 __LINE__);
-			return -EINVAL;
-		}
-		_rtw_memcpy(pmlmepriv->beacon_tail_ie, tail, tail_len);
-		pmlmepriv->beacon_tail_ie_len = tail_len;
-	}
-
-	return ret;
-}
-
 static int cfg80211_rtw_change_beacon(struct wiphy *wiphy, struct net_device *ndev,
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0))
 		struct cfg80211_ap_update *info_new
@@ -5530,25 +5434,20 @@ static int cfg80211_rtw_change_beacon(struct wiphy *wiphy, struct net_device *nd
 	if (info->assocresp_ies_len > 0)
 		rtw_cfg80211_set_assocresp_ies(ndev, info->assocresp_ies, info->assocresp_ies_len);
 
-	if (rtw_cfg80211_check_beacon_ies(ndev, info->head, info->head_len,
-					  info->tail, info->tail_len) != 0) {
-		ret = rtw_add_beacon(adapter, info->head, info->head_len,
-				     info->tail, info->tail_len);
-		rtw_cfg80211_set_beacon_ies(ndev, info->head, info->head_len,
-					    info->tail, info->tail_len);
-	}
+	ret = rtw_add_beacon(adapter, info->head, info->head_len, info->tail, info->tail_len);
+
 	return ret;
 }
 
 static int cfg80211_rtw_stop_ap(struct wiphy *wiphy, struct net_device *ndev
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	, unsigned int link_id
 #endif
 )
 {
 	_adapter *adapter = (_adapter *)rtw_netdev_priv(ndev);
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	RTW_INFO(FUNC_NDEV_FMT" link_id:%d\n", FUNC_NDEV_ARG(ndev), link_id);
 #else
 	RTW_INFO(FUNC_NDEV_FMT"\n", FUNC_NDEV_ARG(ndev));
@@ -5974,7 +5873,10 @@ static int	cfg80211_rtw_del_station(struct wiphy *wiphy, struct net_device *ndev
 	reason_code = params->reason_code;
 #endif
 
-	RTW_INFO("+"FUNC_NDEV_FMT" mac=%pM\n", FUNC_NDEV_ARG(ndev), target_mac);
+	if(target_mac)
+		RTW_INFO("+"FUNC_NDEV_FMT" mac=" MAC_FMT "\n", FUNC_NDEV_ARG(ndev), MAC_ARG(target_mac));
+	else
+		RTW_INFO("+"FUNC_NDEV_FMT" mac=NULL\n", FUNC_NDEV_ARG(ndev));
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0))
 	if (subtype)
 		RTW_INFO(FUNC_NDEV_FMT" subtype=0x%x\n", FUNC_NDEV_ARG(ndev), subtype);
@@ -6261,10 +6163,6 @@ static int	cfg80211_rtw_set_txq_params(struct wiphy *wiphy
 #else
 	_adapter *padapter = wiphy_to_adapter(wiphy);
 #endif
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
-	struct registry_priv *regsty = dvobj_to_regsty(dvobj);
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
 	struct mlme_ext_priv	*pmlmeext = &padapter->mlmeextpriv;
 	struct mlme_ext_info	*pmlmeinfo = &(pmlmeext->mlmext_info);
 	u8	ac, AIFS, ECWMin, ECWMax, aSifsTime;
@@ -6313,13 +6211,6 @@ static int	cfg80211_rtw_set_txq_params(struct wiphy *wiphy
 	else
 		aSifsTime = 10;
 
-#ifdef CONFIG_NARROWBAND_SUPPORTING
-	if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_10)
-		aSifsTime = 32;
-	else if (regsty->rtw_nb_config == RTW_NB_CONFIG_WIDTH_5)
-		aSifsTime = 64;
-#endif /* CONFIG_NARROWBAND_SUPPORTING */
-
 	AIFS = params->aifs * pmlmeinfo->slotTime + aSifsTime;
 
 	while ((params->cwmin + 1) >> shift_count != 1) {
@@ -6357,7 +6248,7 @@ static int	cfg80211_rtw_set_channel(struct wiphy *wiphy
 	, struct ieee80211_channel *chan, enum nl80211_channel_type channel_type)
 {
 	_adapter *padapter;
-	int chan_target = (u8) ieee80211_frequency_to_channel(chan->center_freq);
+	int chan_target = rtw_freq2ch(chan->center_freq);
 	int chan_offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
 	int chan_width = CHANNEL_WIDTH_20;
 
@@ -6939,7 +6830,7 @@ exit:
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
 static int cfg80211_rtw_get_channel(struct wiphy *wiphy,
 	struct wireless_dev *wdev,
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	unsigned int link_id,
 #endif
 	struct cfg80211_chan_def *chandef)
@@ -6951,7 +6842,7 @@ static int cfg80211_rtw_get_channel(struct wiphy *wiphy,
 	int retval = 1;
 
 	if (MLME_IS_ASOC(padapter)) {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_MLD_KERNEL_PATCH)
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)) || defined(CONFIG_ACK_5_15_LTS_KERNEL)
 	RTW_INFO(FUNC_ADPT_FMT" link_id:%d\n", FUNC_ADPT_ARG(padapter), link_id);
 #endif
 
@@ -7034,6 +6925,9 @@ static void rtw_get_chbwoff_from_cfg80211_chan_def(
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)) */
 
 static int cfg80211_rtw_set_monitor_channel(struct wiphy *wiphy
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
+	, struct net_device *dev
+#endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
 	, struct cfg80211_chan_def *chandef
 #else
@@ -7093,7 +6987,7 @@ void rtw_cfg80211_external_auth_request(_adapter *padapter, union recv_frame *rf
 	struct cfg80211_external_auth_params params = {0};
 	struct net_device *netdev = wdev_to_ndev(wdev);
 
-	params.action = EXTERNAL_AUTH_START;
+	params.action = NL80211_EXTERNAL_AUTH_START;
 	_rtw_memcpy(params.bssid, get_my_bssid(&pmlmeinfo->network), ETH_ALEN);
 	params.ssid.ssid_len = pmlmeinfo->network.Ssid.SsidLength;
 	_rtw_memcpy(params.ssid.ssid, pmlmeinfo->network.Ssid.Ssid,
@@ -7325,7 +7219,7 @@ void rtw_cfg80211_rx_rrm_action(_adapter *adapter, union recv_frame *rframe)
 }
 #endif /* CONFIG_RTW_80211K */
 
-void rtw_cfg80211_rx_mframe(_adapter *adapter, union recv_frame *rframe, const char *msg)
+int rtw_cfg80211_rx_mframe(_adapter *adapter, union recv_frame *rframe, const char *msg)
 {
 	struct wireless_dev *wdev = adapter->rtw_wdev;
 	u8 *frame = get_recvframe_data(rframe);
@@ -7348,7 +7242,9 @@ void rtw_cfg80211_rx_mframe(_adapter *adapter, union recv_frame *rframe, const c
 			RTW_INFO("RTW_Rx:%s\n", msg);
 		else
 			RTW_INFO("RTW_Rx:frame_control:0x%02x\n", le16_to_cpu(((struct rtw_ieee80211_hdr_3addr *)rframe)->frame_ctl));
+		return _FAIL;
 	}
+	return _SUCCESS;
 }
 
 #ifdef CONFIG_P2P
@@ -7624,15 +7520,31 @@ static s32 cfg80211_rtw_update_ft_ies(struct wiphy *wiphy,
 		return -EINVAL;
 	}
 
+	_rtw_spinlock_bh(&pmlmepriv->lock);
 	if (rtw_ft_roam_status(padapter, RTW_FT_AUTHENTICATED_STA)) {
 		RTW_PRINT("auth success, start reassoc\n");
-		rtw_ft_lock_set_status(padapter, RTW_FT_ASSOCIATING_STA, &irqL);
+		rtw_ft_set_status(padapter, RTW_FT_ASSOCIATING_STA);
 		start_clnt_assoc(padapter);
 	}
+	_rtw_spinunlock_bh(&pmlmepriv->lock);
 
 	return 0;
 }
 #endif
+
+_adapter *rtw_cfg80211_get_iface_is_roch(_adapter *adapter)
+{
+	struct dvobj_priv *dvobj = adapter_to_dvobj(adapter);
+	_adapter *iface;
+	u8 i;
+
+	for (i = 0; i < dvobj->iface_nums; i++) {
+		iface = dvobj->padapters[i];
+		if (iface != NULL && rtw_cfg80211_get_is_roch(iface) == _TRUE)
+			return iface;
+	}
+	return NULL;
+}
 
 inline void rtw_cfg80211_set_is_roch(_adapter *adapter, bool val)
 {
@@ -7676,7 +7588,7 @@ static s32 cfg80211_rtw_remain_on_channel(struct wiphy *wiphy,
 	unsigned int duration, u64 *cookie)
 {
 	s32 err = 0;
-	u8 remain_ch = (u8) ieee80211_frequency_to_channel(channel->center_freq);
+	u8 remain_ch = (u8) rtw_freq2ch(channel->center_freq);
 	_adapter *padapter = NULL;
 	struct rtw_wdev_priv *pwdev_priv;
 	struct roch_info *prochinfo;
@@ -8074,7 +7986,10 @@ static int _cfg80211_rtw_mgmt_tx(_adapter *padapter, u8 tx_ch, u8 no_cck, const 
 #if defined(CONFIG_P2P) && defined(CONFIG_CONCURRENT_MODE)
 	struct wifidirect_info *pwdinfo = &padapter->wdinfo;
 #endif
-
+	u8 frame_styp;
+	u8 hdr_len = sizeof(struct rtw_ieee80211_hdr_3addr);
+	u8 *ies;
+	sint ies_len;
 	rtw_cfg80211_set_is_mgmt_tx(padapter, 1);
 
 #ifdef CONFIG_BT_COEXIST
@@ -8145,6 +8060,20 @@ issue_mgmt_frame:
 	pattrib->seqnum = pmlmeext->mgnt_seq;
 	pmlmeext->mgnt_seq++;
 
+	frame_styp = get_frame_sub_type(pframe);
+	if (frame_styp == WIFI_PROBERSP) {
+		ies = pmgntframe->buf_addr + TXDESC_OFFSET + hdr_len + _BEACON_IE_OFFSET_;
+		ies_len = pattrib->pktlen - hdr_len - _BEACON_IE_OFFSET_;
+
+		#if defined(CONFIG_80211D) && defined(CONFIG_AP_MODE)
+		if (MLME_IS_AP(padapter))
+			rtw_rfctl_sync_country_ie(adapter_to_rfctl(padapter), tx_ch > 14 ? BAND_ON_5G : BAND_ON_24G, ies, &ies_len, 0);
+		#endif
+
+		rtw_ies_remove_ie(ies, &ies_len, 0, WLAN_EID_TX_POWER_ENVELOPE, NULL, 0);
+
+		pattrib->pktlen = ies_len + hdr_len + _BEACON_IE_OFFSET_;
+	}
 #ifdef CONFIG_P2P
 	rtw_xframe_chk_wfd_ie(pmgntframe);
 #endif /* CONFIG_P2P */
@@ -8310,7 +8239,7 @@ static int cfg80211_rtw_mgmt_tx(struct wiphy *wiphy,
 	}
 
 	rfctl = adapter_to_rfctl(padapter);
-	tx_ch = (u8)ieee80211_frequency_to_channel(chan->center_freq);
+	tx_ch = (u8)rtw_freq2ch(chan->center_freq);
 	if (IS_CH_WAITING(rfctl)) {
 		#ifdef CONFIG_DFS_MASTER
 		if (rtw_rfctl_overlap_radar_detect_ch(rfctl, nl80211_band_to_rtw_band(chan->band), tx_ch, CHANNEL_WIDTH_20, HAL_PRIME_CHNL_OFFSET_DONT_CARE)) {
@@ -8346,13 +8275,6 @@ static int cfg80211_rtw_mgmt_tx(struct wiphy *wiphy,
 	);
 #endif /* CONFIG_DEBUG_CFG80211 */
 
-	/* indicate ack before issue frame to avoid racing with rsp frame */
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
-	rtw_cfg80211_mgmt_tx_status(wdev, *cookie, buf, len, ack, GFP_KERNEL);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 34) && LINUX_VERSION_CODE <= KERNEL_VERSION(2, 6, 36))
-	cfg80211_action_tx_status(ndev, *cookie, buf, len, ack, GFP_KERNEL);
-#endif
-
 	frame_styp = le16_to_cpu(((struct rtw_ieee80211_hdr_3addr *)buf)->frame_ctl) & IEEE80211_FCTL_STYPE;
 	if (IEEE80211_STYPE_PROBE_RESP == frame_styp) {
 #ifdef CONFIG_DEBUG_CFG80211
@@ -8386,8 +8308,9 @@ static int cfg80211_rtw_mgmt_tx(struct wiphy *wiphy,
 	}
 
 	RTW_INFO("RTW_Tx:tx_ch=%d, no_cck=%u, da="MAC_FMT"\n", tx_ch, no_cck, MAC_ARG(GetAddr1Ptr(buf)));
+
 #ifdef CONFIG_P2P
-	type = rtw_p2p_check_frames(padapter, buf, len, _TRUE);
+	type = rtw_p2p_check_frames_realloc_buf(padapter, &dump_buf, category, dump_len, _TRUE);
 	if (type >= 0) {
 		is_p2p = 1;
 		no_cck = 1; /* force no CCK for P2P frames */
@@ -8446,6 +8369,15 @@ dump:
 		RTW_INFO(FUNC_ADPT_FMT" %s (%d/%d) in %d ms\n", FUNC_ADPT_ARG(padapter),
 			tx_ret == _SUCCESS ? "OK" : "FAIL", dump_cnt, dump_limit, rtw_get_passing_time_ms(start));
 	}
+
+	if (tx_ret != _SUCCESS)
+		ack = _FALSE;
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)) || defined(COMPAT_KERNEL_RELEASE)
+	rtw_cfg80211_mgmt_tx_status(wdev, *cookie, buf, len, ack, GFP_KERNEL);
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 34) && LINUX_VERSION_CODE <= KERNEL_VERSION(2, 6, 36))
+	cfg80211_action_tx_status(ndev, *cookie, buf, len, ack, GFP_KERNEL);
+#endif
 
 #ifdef CONFIG_P2P
 	if (is_p2p) {
@@ -8660,12 +8592,14 @@ static int cfg80211_rtw_tdls_mgmt(struct wiphy *wiphy,
 	RTW_INFO("peer:"MAC_FMT", action code:%d, dialog:%d, status code:%d\n",
 		MAC_ARG(txmgmt.peer), txmgmt.action_code,
 		txmgmt.dialog_token, txmgmt.status_code);
+#if 0
 	if (txmgmt.len > 0) {
 		int i = 0;
 		for (; i < len; i++)
 			printk("%02x ", *(txmgmt.buf + i));
 		RTW_INFO("len:%d\n", (u32)txmgmt.len);
 	}
+#endif
 #endif
 
 	switch (txmgmt.action_code) {
@@ -8710,6 +8644,7 @@ static int cfg80211_rtw_tdls_oper(struct wiphy *wiphy,
 	struct tdls_info *ptdlsinfo = &padapter->tdlsinfo;
 	struct tdls_txmgmt	txmgmt;
 	struct sta_info *ptdls_sta = NULL;
+	int ret = 0;
 
 	RTW_INFO(FUNC_NDEV_FMT", nl80211_tdls_operation:%d\n", FUNC_NDEV_ARG(ndev), oper);
 
@@ -8765,23 +8700,39 @@ static int cfg80211_rtw_tdls_oper(struct wiphy *wiphy,
 	case NL80211_TDLS_ENABLE_LINK:
 		RTW_INFO(FUNC_NDEV_FMT", NL80211_TDLS_ENABLE_LINK;mac:"MAC_FMT"\n", FUNC_NDEV_ARG(ndev), MAC_ARG(peer));
 		ptdls_sta = rtw_get_stainfo(&(padapter->stapriv), (u8 *)peer);
-		if (ptdls_sta != NULL) {
-			rtw_tdls_set_link_established(padapter, _TRUE);
-			ptdls_sta->tdls_sta_state |= TDLS_LINKED_STATE;
-			ptdls_sta->state |= WIFI_ASOC_STATE;
-			rtw_tdls_cmd(padapter, txmgmt.peer, TDLS_ESTABLISHED);
+		if (ptdls_sta == NULL) {
+			ret = -ENOENT;
+			break;
+		}
+
+		rtw_tdls_set_link_established(padapter, _TRUE);
+		ptdls_sta->tdls_sta_state |= TDLS_LINKED_STATE;
+		ptdls_sta->state |= WIFI_ASOC_STATE;
+		if (_FAIL == rtw_tdls_cmd(padapter, txmgmt.peer, TDLS_ESTABLISHED, RTW_CMDF_WAIT_ACK)) {
+			RTW_ERR(FUNC_NDEV_FMT", nl80211_tdls_operation:%d fail\n", FUNC_NDEV_ARG(ndev), oper);
+			ret = -EINVAL;
 		}
 		break;
 	case NL80211_TDLS_DISABLE_LINK:
 		RTW_INFO(FUNC_NDEV_FMT", NL80211_TDLS_DISABLE_LINK;mac:"MAC_FMT"\n", FUNC_NDEV_ARG(ndev), MAC_ARG(peer));
 		ptdls_sta = rtw_get_stainfo(&(padapter->stapriv), (u8 *)peer);
-		if (ptdls_sta != NULL) {
+		if (ptdls_sta == NULL) {
+			ret = -ENOENT;
+			break;
+		}
+
+		if (!(ptdls_sta->tdls_sta_state & TDLS_RESETUP_STATE)) {
 			rtw_tdls_teardown_pre_hdl(padapter, ptdls_sta);
-			rtw_tdls_cmd(padapter, (u8 *)peer, TDLS_TEARDOWN_STA_LOCALLY_POST);
+			if (_FAIL == rtw_tdls_cmd(padapter, (u8 *)peer, TDLS_TEARDOWN_STA_LOCALLY_POST, RTW_CMDF_WAIT_ACK)) {
+				RTW_ERR(FUNC_NDEV_FMT", nl80211_tdls_operation:%d fail\n", FUNC_NDEV_ARG(ndev), oper);
+				ret = -EINVAL;
+			}
+		} else {
+			ptdls_sta->tdls_sta_state &= ~TDLS_RESETUP_STATE;
 		}
 		break;
 	}
-	return 0;
+	return ret;
 }
 #endif /* CONFIG_TDLS */
 
@@ -9873,7 +9824,7 @@ int	cfg80211_rtw_resume(struct wiphy *wiphy) {
 		parm = (struct sitesurvey_parm *)rtw_zmalloc(sizeof(struct sitesurvey_parm));
 		if (!parm)
 			return 0;
-		rtw_init_sitesurvey_parm(padapter, parm);
+		rtw_init_sitesurvey_parm(parm);
 		for (i=0;i<pwrpriv->pnlo_info->ssid_num && i < RTW_SSID_SCAN_AMOUNT; i++) {
 			len = pwrpriv->pno_ssid_list->node[i].SSID_len;
 			_rtw_memcpy(&(parm->ssid[i].Ssid), pwrpriv->pno_ssid_list->node[i].SSID, len);
@@ -10182,11 +10133,7 @@ struct ieee80211_iface_combination rtw_combinations[] = {
 		#else
 		.max_interfaces = CONFIG_IFACE_NUMBER,
 		#endif
-		#ifdef CONFIG_MCC_MODE
-		.num_different_channels = 2,
-		#else
 		.num_different_channels = 1,
-		#endif
 	},
 };
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)) */
@@ -10614,115 +10561,93 @@ void rtw_cfg80211_external_auth_status(struct wiphy *wiphy, struct net_device *d
 }
 
 #ifdef CONFIG_AP_MODE
-static int check_channel(_adapter* padapter,u8 ch, u8 bw, u8 offset) {
+#ifdef CONFIG_ECSA
+static bool rtw_ap_check_csa_setting(_adapter* padapter, u8 new_ch, u8 new_bw, u8 new_offset)
+{
 	int ret = _SUCCESS;
 	u8 ifbmp_s = rtw_mi_get_ld_sta_ifbmp(padapter);
-	u8 u_ch, u_bw, u_offset;
-	struct rtw_chset *chset = adapter_to_chset(padapter);
+	enum band_type new_band = rtw_get_band_type(new_ch);
+	u8 c_band, c_ch, c_bw, c_offset, u_band, u_ch, u_bw, u_offset;
 	struct mlme_priv *pmlmepriv = &(padapter->mlmepriv);
-	struct	mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
-	
+	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
+	enum regu_forbid_rsn regu_forbid;
+
 	u_ch = rtw_mi_get_union_chan(padapter);
 	u_bw = rtw_mi_get_union_bw(padapter);
 	u_offset = rtw_mi_get_union_offset(padapter);
-	
-	if (rtw_chset_search_ch(chset, ch) < 0
-		|| rtw_chset_is_ch_non_ocp(chset, ch)) {
+	c_ch = pmlmeext->cur_channel;
+	c_bw = pmlmeext->cur_bwmode;
+	c_offset = pmlmeext->cur_ch_offset;
+
+	regu_forbid = rtw_rfctl_regu_forbid_bss_rsn(adapter_to_rfctl(padapter), new_band, new_ch, new_bw, new_offset, true);
+	if (regu_forbid != REGU_FORBID_NONE) {
+		RTW_WARN("CSA : reject, ch settings not legal %u,%u,%u,%u rsn:%s\n",
+			new_band, new_ch, new_bw, new_offset, regu_forbid_rsn_str(regu_forbid));
 		ret = _FAIL;
-		RTW_INFO("ch not legal %d,%d,%d\n", ch, bw, offset);
-	} else if(pmlmeext->cur_channel == ch && pmlmeext->cur_bwmode == bw && pmlmeext->cur_ch_offset == offset) {
+	} else if (c_ch == new_ch && c_bw == new_bw && c_offset == new_offset) {
 		/* channel, bandwidth, offset doesn't change */
 		ret = _FAIL;
-		RTW_INFO("ch same, skip switching %d,%d,%d ==> %d,%d,%d  (union:%d,%d,%d)\n",
-		 pmlmeext->cur_channel, pmlmeext->cur_bwmode, pmlmeext->cur_ch_offset, ch, bw, offset, u_ch, u_bw, u_offset);
-	} else if((u_ch != ch || (offset != HAL_PRIME_CHNL_OFFSET_DONT_CARE && u_offset != offset)) && ifbmp_s) {
+		RTW_INFO("CSA : ch same, skip switching %d,%d,%d ==> %d,%d,%d  (union:%d,%d,%d), so return -EINVAL\n",
+		c_ch, c_bw, c_offset, new_ch, new_bw, new_offset, u_ch, u_bw, u_offset);
+	} else if ((u_ch != new_ch || (new_offset != HAL_PRIME_CHNL_OFFSET_DONT_CARE && u_offset != new_offset)) && ifbmp_s) {
 		ret = _FAIL;
-		RTW_INFO("must follow STA's ch, %d,%d,%d ==> %d,%d,%d  (union:%d,%d,%d)\n",
-		 pmlmeext->cur_channel, pmlmeext->cur_bwmode, pmlmeext->cur_ch_offset, ch, bw, offset, u_ch, u_bw, u_offset);
+		RTW_INFO("CSA : must follow STA's ch, %d,%d,%d ==> %d,%d,%d  (union:%d,%d,%d), so return -EINVAL\n",
+		c_ch, c_bw, c_offset, new_ch, new_bw, new_offset, u_ch, u_bw, u_offset);
 	} else {
-		RTW_INFO("channel switch.%d,%d,%d ==> %d,%d,%d  (union:%d,%d,%d)\n",
-		 pmlmeext->cur_channel, pmlmeext->cur_bwmode, pmlmeext->cur_ch_offset, ch, bw, offset, u_ch, u_bw, u_offset);
+		RTW_INFO("CSA : channel switch.%d,%d,%d ==> %d,%d,%d  (union:%d,%d,%d)\n",
+		c_ch, c_bw, c_offset, new_ch, new_bw, new_offset, u_ch, u_bw, u_offset);
 	}
 	return ret;
 }
+#endif /* CONFIG_ECSA */
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0))
 static int cfg80211_rtw_channel_switch(struct wiphy *wiphy,
 				struct net_device *dev,
 				struct cfg80211_csa_settings *params)
 {
-	_adapter *padapter = NULL;
-	struct dvobj_priv *dvobj = NULL;
-	PNDIS_802_11_VARIABLE_IEs	pIE;
-	u8 *ies;
-	u8 mode = 0, count = 0, bw = CHANNEL_WIDTH_20, ch = 0, offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE, ht = 0, vht = 0, ifbmp = 0, enable = 1;
-	u32 i, ies_len;
-	struct rf_ctl_t *rfctl;
+#ifdef CONFIG_ECSA
+	_adapter *a = (_adapter *)rtw_netdev_priv(dev);
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(a);
+	u8 csa_band = 0, csa_ch = 0, csa_bw = 0, csa_offset = 0;
+	u8 mode = 0, count = 0, ht = 0;
+	u8 ecsa_op_class = 0;
+	u8 csa_ch_width = 0, csa_ch_freq_seg0 = 0, csa_ch_freq_seg1 = 0;
 
-	padapter = (_adapter *)rtw_netdev_priv(dev);
-	dvobj = adapter_to_dvobj(padapter);
-	rfctl = dvobj_to_rfctl(dvobj);
-
-	ifbmp = rtw_mi_get_ap_mesh_ifbmp(padapter);
-
-	if(params && params->chandef.chan) {
-
-		rtw_get_chbw_from_cfg80211_chan_def(&params->chandef, &ht, &ch, &bw, &offset);
-
-		if (check_channel(padapter, ch, bw, offset) == _FAIL)
-			return -EINVAL;
-
-		if (!ch) {
-			RTW_INFO(" => ch:%u invalid\n", ch);
-			return -EINVAL;
-		}
-		
-		/* return error code when switch process is running */
-		if(rfctl->ap_csa_en == AP_SWITCH_CH_CSA || rfctl->ap_csa_en == STA_RX_CSA
-			|| rfctl->ap_csa_en == CSA_STA_JOINBSS)
-			return -EINVAL;
-		
-		/* todo, disable vht or something */
-		vht = ht && ch > 14 && bw >= CHANNEL_WIDTH_80;
-		RTW_INFO(" => ch:%u,%u,%u, ht:%u, vht:%u\n", ch, bw, offset, ht, vht);
-
-		if(params->beacon_csa.tail) {
-			/* dump_ies(RTW_DBGDUMP, (char *) params->beacon_csa.tail, params->beacon_csa.tail_len); */
-			ies = (u8 *)params->beacon_csa.tail;
-			ies_len = params->beacon_csa.tail_len;
-			for (i = 0; i + 1 < ies_len;) {
-				pIE = (PNDIS_802_11_VARIABLE_IEs)(ies + i);
-
-				switch (pIE->ElementID) {
-				case WLAN_EID_CHANNEL_SWITCH:
-					mode = *(pIE->data);
-					ch = *(pIE->data + 1);
-					count = *(pIE->data + 2);
-					RTW_INFO("CSA IE, mode=%d, ch=%d, count=%d\n", mode, ch, count);
-					break;
-				default:
-					break;
-				}
-				i += (pIE->Length + 2);
-			}
-
-			if (count == 0) {
-				RTW_INFO("CSA count should not be 0\n");
-				return -EINVAL;
-			}
-
-			if (ifbmp && count > 0) {
-				rfctl->ap_csa_en = AP_SWITCH_CH_CSA;
-				rfctl->ap_csa_wait_update_bcn = 0;
-				rfctl->ap_csa_ch = ch;
-				rfctl->ap_csa_switch_cnt = count;
-				rfctl->ap_csa_ch_offset = offset;
-				rfctl->ap_csa_ch_width = bw;
-				rtw_set_ap_csa_cmd(padapter);
-			}
-		}
+	if (!(CHK_MLME_STATE(a, WIFI_AP_STATE | WIFI_MESH_STATE)
+			&& MLME_IS_ASOC(a))) {
+		RTW_ERR("CSA : "FUNC_ADPT_FMT" not AP/Mesh, so return -ENOTCONN\n",
+			FUNC_ADPT_ARG(a));
+		return -ENOTCONN;
 	}
 
+	if (rtw_mr_is_ecsa_running(rfctl)) {
+		RTW_INFO("CSA : "FUNC_ADPT_FMT" someone is switching channel, so return -EBUSY\n",
+			FUNC_ADPT_ARG(a));
+		return -EBUSY;
+	}
+
+	rtw_get_chbw_from_cfg80211_chan_def(&params->chandef, &ht, &csa_ch, &csa_bw, &csa_offset);
+
+	if (rtw_ap_check_csa_setting(a, csa_ch, csa_bw, csa_offset) == _FALSE)
+		return -EINVAL;
+
+	mode = params->block_tx;
+	count = params->count;
+	RTW_INFO("CSA : Get from cfg80211_csa_settings, block_tx = %s, switch count = %u\n",
+			mode ? "True" : "Flase", count);
+
+	/* Parsing channel switch related IEs from cfg80211_csa_settings */
+	rtw_cfg80211_build_csa_beacon(a, params, csa_ch, csa_bw, csa_offset);
+
+	csa_band = rtw_get_band_type(csa_ch);
+	ecsa_op_class = rtw_get_op_class_by_chbw(csa_ch, csa_bw, csa_offset);
+	rtw_hal_trigger_csa_start(a, CSA_AP_CFG80211_SWITCH_CH,
+		mode, ecsa_op_class, count,
+		csa_band, csa_ch, csa_bw, csa_offset,
+		csa_ch_width, csa_ch_freq_seg0, csa_ch_freq_seg1);
+
+#endif /* CONFIG_ECSA */
 	return 0;
 }
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 12, 0)) */
@@ -11081,7 +11006,7 @@ void rtw_wdev_unregister(struct wireless_dev *wdev)
 	rtw_cfg80211_indicate_scan_done(adapter, _TRUE);
 
 	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0)) || defined(COMPAT_KERNEL_RELEASE)
-	#if (defined(CONFIG_MLD_KERNEL_PATCH) || (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)))
+	#if (defined(CONFIG_ACK_5_15_LTS_KERNEL) || (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2)))
 	if (wdev->valid_links && wdev->links[0].client.current_bss)
 	#else
 	if (wdev->current_bss)

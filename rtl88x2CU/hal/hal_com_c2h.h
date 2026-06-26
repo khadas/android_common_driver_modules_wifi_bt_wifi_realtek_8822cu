@@ -75,6 +75,9 @@ typedef enum _C2H_EVT {
 #ifdef RTW_PER_CMD_SUPPORT_FW
 	C2H_PER_RATE_RPT = 0x2c,
 #endif
+#ifdef CONFIG_BCN_CNT
+	C2H_TXBCN_TSF = 0x2D,
+#endif
 	C2H_LPS_STATUS_RPT = 0x32,
 	C2H_BT_LE_AUDIO_INFO = 0x46,
 	C2H_SET_TXPWR_FINISH = 0x70,
@@ -143,6 +146,10 @@ int c2h_lps_status_rpt(PADAPTER adapter, u8 *data, u8 len);
 #define SET_TXPWR_FINISH_LEN 1
 void c2h_txpwr_idx_offload_done(_adapter *adapter, u8 *data, u8 len);
 int c2h_txpwr_idx_offload_wait(_adapter *adapter);
+#endif
+
+#ifdef CONFIG_BCN_CNT
+void c2h_txbcn_tsf_hdl(_adapter *adapter, u8 *data, u8 len);
 #endif
 
 void rtw_hal_bcn_early_rpt_c2h_handler(_adapter *adapter);

@@ -30,9 +30,7 @@
 	#include <hal_gspi.h>
 #endif
 
-#if defined(CONFIG_RTW_ACS) || defined(CONFIG_BACKGROUND_NOISE_MONITOR)
 #include "../hal/hal_dm_acs.h"
-#endif
 
 #include "../hal/hal_pwr_table.h"
 #include "../hal/hal_dfs.h"
@@ -674,6 +672,11 @@ typedef struct hal_com_data {
 
 #ifndef RTW_HALMAC
 	u32			sdio_tx_max_len[SDIO_MAX_TX_QUEUE];/* H, N, L, used for sdio tx aggregation max length per queue */
+	u8			tx_high_page;
+	u8			tx_low_page;
+	u8			tx_normal_page;
+	u8			tx_extra_page;
+	u8			tx_pub_page;
 #else
 #ifdef CONFIG_RTL8821C
 	u16			tx_high_page;
@@ -851,6 +854,7 @@ typedef struct hal_com_data {
 	_adapter *adapter;
 
 	s32 h2c_test_ret;
+	s8 igi_offset;
 } HAL_DATA_COMMON, *PHAL_DATA_COMMON;
 
 typedef struct hal_com_data HAL_DATA_TYPE, *PHAL_DATA_TYPE;

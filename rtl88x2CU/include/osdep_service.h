@@ -52,9 +52,6 @@
 
 #ifdef PLATFORM_LINUX
 	#include <linux/version.h>
-#if defined(CONFIG_RTW_ANDROID_GKI)
-	#include <linux/firmware.h>
-#endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 	#include <linux/sched/signal.h>
 	#include <linux/sched/types.h>
@@ -128,6 +125,7 @@
 #endif
 
 extern int RTW_STATUS_CODE(int error_code);
+extern ATOMIC_T rtw_warn_on_cnt;
 
 #ifndef RTK_DMP_PLATFORM
 	#define CONFIG_USE_VMALLOC
@@ -172,10 +170,10 @@ void rtw_mstat_dump(void *sel);
 bool match_mstat_sniff_rules(const enum mstat_f flags, const size_t size);
 void *dbg_rtw_vmalloc(u32 sz, const enum mstat_f flags, const char *func, const int line);
 void *dbg_rtw_zvmalloc(u32 sz, const enum mstat_f flags, const char *func, const int line);
-void dbg_rtw_vmfree(void *pbuf, const enum mstat_f flags, u32 sz, const char *func, const int line);
+void dbg_rtw_vmfree(void *pbuf, u32 sz, const enum mstat_f flags, const char *func, const int line);
 void *dbg_rtw_malloc(u32 sz, const enum mstat_f flags, const char *func, const int line);
 void *dbg_rtw_zmalloc(u32 sz, const enum mstat_f flags, const char *func, const int line);
-void dbg_rtw_mfree(void *pbuf, const enum mstat_f flags, u32 sz, const char *func, const int line);
+void dbg_rtw_mfree(void *pbuf, u32 sz, const enum mstat_f flags, const char *func, const int line);
 
 struct sk_buff *dbg_rtw_skb_alloc(unsigned int size, const enum mstat_f flags, const char *func, const int line);
 void dbg_rtw_skb_free(struct sk_buff *skb, const enum mstat_f flags, const char *func, const int line);
@@ -402,13 +400,13 @@ extern bool _rtw_time_after_eq(systime a, systime b);
 #define rtw_time_before_eq(a, b) _rtw_time_after_eq(b, a)
 #endif
 
+#ifndef CONFIG_OSDEP_SPTIME_API
 sysptime rtw_sptime_get(void);
+sysptime rtw_sptime_get_raw(void);
 sysptime rtw_sptime_set(s64 secs, const u32 nsecs);
 sysptime rtw_sptime_zero(void);
 
 int rtw_sptime_cmp(const sysptime cmp1, const sysptime cmp2);
-bool rtw_sptime_eql(const sysptime cmp1, const sysptime cmp2);
-bool rtw_sptime_is_zero(const sysptime sptime);
 sysptime rtw_sptime_sub(const sysptime lhs, const sysptime rhs);
 sysptime rtw_sptime_add(const sysptime lhs, const sysptime rhs);
 
@@ -418,13 +416,18 @@ s64 rtw_sptime_to_us(const sysptime sptime);
 sysptime rtw_us_to_sptime(u64 us);
 s64 rtw_sptime_to_ns(const sysptime sptime);
 sysptime rtw_ns_to_sptime(u64 ns);
+#endif /* !CONFIG_OSDEP_SPTIME_API */
 
-s64 rtw_sptime_diff_ms(const sysptime start, const sysptime end);
-s64 rtw_sptime_pass_ms(const sysptime start);
-s64 rtw_sptime_diff_us(const sysptime start, const sysptime end);
-s64 rtw_sptime_pass_us(const sysptime start);
-s64 rtw_sptime_diff_ns(const sysptime start, const sysptime end);
-s64 rtw_sptime_pass_ns(const sysptime start);
+#define rtw_sptime_eql(cmp1, cmp2) (rtw_sptime_cmp(cmp1, cmp2) == 0)
+#define rtw_sptime_after(cmp1, cmp2) (rtw_sptime_cmp(cmp1, cmp2) > 0)
+#define rtw_sptime_before(cmp1, cmp2) (rtw_sptime_cmp(cmp1, cmp2) < 0)
+#define rtw_sptime_is_zero(sptime) (rtw_sptime_cmp(sptime, rtw_sptime_zero()) == 0)
+#define rtw_sptime_diff_ms(start, end) rtw_sptime_to_ms(rtw_sptime_sub(end, start))
+#define rtw_sptime_diff_us(start, end) rtw_sptime_to_us(rtw_sptime_sub(end, start))
+#define rtw_sptime_diff_ns(start, end) rtw_sptime_to_ns(rtw_sptime_sub(end, start))
+#define rtw_sptime_pass_ms(start) rtw_sptime_diff_ms(start, rtw_sptime_get())
+#define rtw_sptime_pass_us(start) rtw_sptime_diff_us(start, rtw_sptime_get())
+#define rtw_sptime_pass_ns(start) rtw_sptime_diff_ns(start, rtw_sptime_get())
 
 extern void	rtw_sleep_schedulable(int ms);
 
@@ -562,7 +565,13 @@ __inline static void rtw_dump_stack(void)
 }
 
 #ifdef PLATFORM_LINUX
-#define rtw_warn_on(condition) WARN_ON(condition)
+#define rtw_warn_on(condition) \
+	do { \
+		if (condition) { \
+			WARN_ON(1); \
+			ATOMIC_INC(&rtw_warn_on_cnt); \
+		} \
+	} while (0)
 #else
 #define rtw_warn_on(condition) do {} while (0)
 #endif
@@ -728,11 +737,28 @@ static inline int largest_bit_64(u64 bitmask)
 		} \
 	} while (0)
 
+#define MAC_FMT_LEN 18
+#ifdef CONFIG_RTW_HIDDEN_MAC_ADDR
+#ifndef MAC_FMT
+#define MAC_FMT "%02x:%02x:%02x:xx:xx:xx"
+#endif
+#ifndef MAC_ARG
+#define MAC_ARG(x) ((u8 *)(x))[0], ((u8 *)(x))[1], ((u8 *)(x))[2]
+#endif
+#else /* CONFIG_RTW_HIDDEN_MAC_ADDR */
 #ifndef MAC_FMT
 #define MAC_FMT "%02x:%02x:%02x:%02x:%02x:%02x"
 #endif
 #ifndef MAC_ARG
 #define MAC_ARG(x) ((u8 *)(x))[0], ((u8 *)(x))[1], ((u8 *)(x))[2], ((u8 *)(x))[3], ((u8 *)(x))[4], ((u8 *)(x))[5]
+#endif
+#endif /* CONFIG_RTW_HIDDEN_MAC_ADDR */
+
+#ifndef MAC_FMT_SEL
+#define MAC_FMT_SEL "%02x:%02x:%02x:%02x:%02x:%02x"
+#endif
+#ifndef MAC_ARG_SEL
+#define MAC_ARG_SEL(x) ((u8 *)(x))[0], ((u8 *)(x))[1], ((u8 *)(x))[2], ((u8 *)(x))[3], ((u8 *)(x))[4], ((u8 *)(x))[5]
 #endif
 
 bool rtw_macaddr_is_larger(const u8 *a, const u8 *b);
@@ -781,9 +807,12 @@ extern int rtw_retrieve_from_file(const char *path, u8 *buf, u32 sz);
 extern void rtw_free_netdev(struct net_device *netdev);
 #endif /* PLATFORM_FREEBSD */
 
+#ifndef CONFIG_OSDEP_DIV64_API
+u64 rtw_modular64(u64 x, u64 y);
+u64 rtw_division64(u64 x, u64 y);
+s64 rtw_division64_s64(s64 x, s64 y);
+#endif
 
-extern u64 rtw_modular64(u64 x, u64 y);
-extern u64 rtw_division64(u64 x, u64 y);
 extern u32 rtw_random32(void);
 
 /* Macros for handling unaligned memory accesses */
@@ -925,7 +954,7 @@ void dump_blacklist(void *sel, _queue *blist, const char *title);
 /* String handler */
 
 BOOLEAN is_null(char c);
-BOOLEAN is_all_null(char *c, int len);
+BOOLEAN is_all_null(const char *c, int len);
 BOOLEAN is_eol(char c);
 BOOLEAN is_space(char c);
 BOOLEAN is_decimal(char chTmp);

@@ -553,6 +553,7 @@ struct pwrctrl_priv {
 	u8		is_high_active;
 	u8		wowlan_gpio_index;
 	u8		wowlan_gpio_output_state;
+	u8		wakeup_gpio_dft_lvl_policy;
 #endif /* CONFIG_GPIO_WAKEUP */
 	u8		hst2dev_high_active;
 #ifdef CONFIG_WOWLAN
@@ -709,6 +710,10 @@ struct pwrctrl_priv {
 
 #define rtw_set_pwr_state_check_timer(pwrctl) \
 	_rtw_set_pwr_state_check_timer((pwrctl), (pwrctl)->pwr_state_check_interval)
+
+#ifdef CONFIG_GPIO_WAKEUP
+void rtw_set_gpio_dft_lvl(_adapter *adapter);
+#endif
 
 extern void rtw_init_pwrctrl_priv(_adapter *adapter);
 extern void rtw_free_pwrctrl_priv(_adapter *adapter);

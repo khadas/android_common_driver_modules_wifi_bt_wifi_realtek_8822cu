@@ -125,7 +125,6 @@ extern uint rtw_recvbuf_nr;
 	RTW_PRINT_SEL(sel, "CONFIG_CALIBRATE_TX_POWER_TO_MAX\n");
 #endif
 #endif
-	RTW_PRINT_SEL(sel, "RTW_DEF_MODULE_REGULATORY_CERT=0x%02x\n", RTW_DEF_MODULE_REGULATORY_CERT);
 
 	RTW_PRINT_SEL(sel, "CONFIG_TXPWR_BY_RATE=%d\n", CONFIG_TXPWR_BY_RATE);
 	RTW_PRINT_SEL(sel, "CONFIG_TXPWR_BY_RATE_EN=%d\n", CONFIG_TXPWR_BY_RATE_EN);
@@ -147,7 +146,12 @@ extern uint rtw_recvbuf_nr;
 
 #ifdef CONFIG_WOWLAN
 	RTW_PRINT_SEL(sel, "CONFIG_WOWLAN - ");
-
+#ifdef CONFIG_PNO_SUPPORT
+	RTW_PRINT_SEL(sel, "CONFIG_PNO_SUPPORT\n");
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	RTW_PRINT_SEL(sel, "CONFIG_PNO_DRV_SCHED_SCAN\n");
+#endif
+#endif
 #ifdef CONFIG_GPIO_WAKEUP
 	RTW_PRINT_SEL(sel, "CONFIG_GPIO_WAKEUP - WAKEUP_GPIO_IDX:%d\n", WAKEUP_GPIO_IDX);
 #endif
@@ -571,50 +575,22 @@ void rf_reg_dump(void *sel, _adapter *adapter)
 	}
 }
 
-void rtw_sink_rtp_seq_dbg(_adapter *adapter, u8 *ehdr_pos, u16 wifi_seq)
+void rtw_sink_rtp_seq_dbg(_adapter *adapter, u8 *ehdr_pos)
 {
 	struct recv_priv *precvpriv = &(adapter->recvpriv);
-	u32 cur_seq = 0;
-	u8 flag = 0;
-	u8 drop_cnt = 0;
-
 	if (precvpriv->sink_udpport > 0) {
 		if (*((u16 *)(ehdr_pos + 0x24)) == cpu_to_be16(precvpriv->sink_udpport)) {
-			if (precvpriv->pre_rtp_rxseq == 0 && precvpriv->cur_rtp_rxseq == 0 && precvpriv->rtp_drop_count == 0)
-				flag = 1;
-
 			precvpriv->pre_rtp_rxseq = precvpriv->cur_rtp_rxseq;
 			precvpriv->cur_rtp_rxseq = be16_to_cpu(*((u16 *)(ehdr_pos + 0x2C)));
-			precvpriv->pre_wifi_seq = precvpriv->cur_wifi_seq;
-			precvpriv->cur_wifi_seq = wifi_seq;
-
-			/* It's first received RTP after Wi-Fi driver reset RTP related parameters */
-			if (flag)
-				return;
-
-			if (((precvpriv->pre_rtp_rxseq + 1) & 0xffff) != precvpriv->cur_rtp_rxseq) {
-				if (((precvpriv->cur_rtp_rxseq - precvpriv->pre_rtp_rxseq) & 0x8000) == 0x0) {
-					if (precvpriv->pre_rtp_rxseq > precvpriv->cur_rtp_rxseq) {
-						cur_seq = precvpriv->cur_rtp_rxseq + 0xffff;
-						drop_cnt = (u16)(cur_seq - precvpriv->pre_rtp_rxseq) - 1;
-					} else {
-						drop_cnt = precvpriv->cur_rtp_rxseq - precvpriv->pre_rtp_rxseq - 1;
+			if (precvpriv->pre_rtp_rxseq + 1 != precvpriv->cur_rtp_rxseq) {
+				if(precvpriv->pre_rtp_rxseq == 65535 ) {
+					if( precvpriv->cur_rtp_rxseq != 0) {
+						RTW_INFO("%s : RTP Seq num from %d to %d\n", __FUNCTION__, precvpriv->pre_rtp_rxseq, precvpriv->cur_rtp_rxseq);
 					}
-					precvpriv->rtp_drop_count += drop_cnt;
-
-					RTW_INFO("%s : current RTP seq_num = %u, previous RTP seq_num = %u, drop %u packets\n",
-						__func__, precvpriv->cur_rtp_rxseq, precvpriv->pre_rtp_rxseq, drop_cnt);
-					RTW_INFO("%s : current RTP's Wi-Fi cur_seq_num = %u, pre_seq_num = %u\n", __func__, precvpriv->cur_wifi_seq, precvpriv->pre_wifi_seq);
-					RTW_INFO("%s : Total RTP packet dropped count = %llu\n", __func__, precvpriv->rtp_drop_count);
 				} else {
-					RTW_INFO("%s : current RTP seq_num = %u, previous RTP seq_num = %u, it's re-transmission\n",
-						__func__, precvpriv->cur_rtp_rxseq, precvpriv->pre_rtp_rxseq);
-					RTW_INFO("%s : currently RTP's Wi-Fi seq_num = %u\n", __func__, wifi_seq);
-
-					/* Recover cur_rtp_rxseq to newlest sequence number */
-					precvpriv->cur_rtp_rxseq = precvpriv->pre_rtp_rxseq;
+					RTW_INFO("%s : RTP Seq num from %d to %d\n", __FUNCTION__, precvpriv->pre_rtp_rxseq, precvpriv->cur_rtp_rxseq);
 				}
-			}
+			}	
 		}
 	}
 }
@@ -684,6 +660,8 @@ void dump_adapters_status(void *sel, struct dvobj_priv *dvobj)
 #if (defined(CONFIG_SUPPORT_MULTI_BCN) && defined(CONFIG_FW_HANDLE_TXBCN)) || defined(CONFIG_CLIENT_PORT_CFG)
 	char str_val[64] = {'\0'};
 #endif
+	char mac_addr_str[MAC_FMT_LEN];
+
 	dump_mi_status(sel, dvobj);
 
 #if defined(CONFIG_SUPPORT_MULTI_BCN) && defined(CONFIG_FW_HANDLE_TXBCN)
@@ -805,8 +783,7 @@ void dump_adapters_status(void *sel, struct dvobj_priv *dvobj)
 				strncpy(p, tmp_str, len);
 			}
 			#endif
-
-			RTW_PRINT_SEL(sel, "%2d %-15s %c %3u %3u %3u "MAC_FMT" %4hhu %3u,%u,%u %5u"
+			RTW_PRINT_SEL(sel, "%2d %-15s %c %3u %3u %3u %s %4hhu %3u,%u,%u %5u"
 				P2P_INFO_VALUE_FMT
 				TSF_PAUSE_TIME_VALUE_FMT
 				" "MLME_STATE_FMT" " INFO_CNT_FMT"\n"
@@ -815,7 +792,7 @@ void dump_adapters_status(void *sel, struct dvobj_priv *dvobj)
 				, iface->bup
 				, iface->netif_up
 				, iface->net_closed
-				, MAC_ARG(adapter_mac_addr(iface))
+				, get_macaddr_str(mac_addr_str, sel, adapter_mac_addr(iface))
 				, rtw_hal_get_port(iface)
 				, iface->mlmeextpriv.cur_channel
 				, iface->mlmeextpriv.cur_bwmode
@@ -1174,6 +1151,7 @@ int proc_get_rx_stat(struct seq_file *m, void *v)
 	u32 i, j;
 	u8 bc_addr[ETH_ALEN] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 	u8 null_addr[ETH_ALEN] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+	char mac_addr_str[MAC_FMT_LEN];
 
 	_enter_critical_bh(&pstapriv->sta_hash_lock, &irqL);
 	for (i = 0; i < NUM_STA; i++) {
@@ -1189,7 +1167,7 @@ int proc_get_rx_stat(struct seq_file *m, void *v)
 			if ((_rtw_memcmp(psta->cmn.mac_addr, bc_addr, ETH_ALEN) !=  _TRUE)
 				&& (_rtw_memcmp(psta->cmn.mac_addr, null_addr, ETH_ALEN) != _TRUE)
 				&& (_rtw_memcmp(psta->cmn.mac_addr, adapter_mac_addr(adapter), ETH_ALEN) != _TRUE)) {
-				RTW_PRINT_SEL(m, "MAC :\t\t"MAC_FMT "\n", MAC_ARG(psta->cmn.mac_addr));
+				RTW_PRINT_SEL(m, "MAC :\t\t%s\n", get_macaddr_str(mac_addr_str, m, psta->cmn.mac_addr));
 				RTW_PRINT_SEL(m, "data_rx_cnt :\t%llu\n", sta_rx_data_uc_pkts(psta) - pstats->last_rx_data_uc_pkts);
 				pstats->last_rx_data_uc_pkts = sta_rx_data_uc_pkts(psta);
 				RTW_PRINT_SEL(m, "duplicate_cnt :\t%u\n", pstats->duplicate_cnt);
@@ -1220,19 +1198,15 @@ int proc_get_sta_tx_stat(struct seq_file *m, void *v)
 	struct stainfo_stats *stats;
 	u8 mac[ETH_ALEN] = {0};
 	int ret = 0;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	_rtw_memcpy(mac, stapriv_primary->c2h_sta_mac, ETH_ALEN);
 	sta = rtw_get_stainfo(stapriv, mac);
 	if (sta) {
 		ret = rtw_get_sta_tx_stat(adapter, sta->cmn.mac_id, sta->cmn.mac_addr);
 		stats = &sta->sta_stats;
-		RTW_PRINT_SEL(m, "MAC: " MAC_FMT " fail: %u retry: %u\n",
-			      MAC_ARG(mac), stats->tx_fail_cnt_sum, stats->tx_retry_cnt_sum);
-
-		if (ret == _SUCCESS)
-			ret = 0;
-		else
-			ret = -ENODATA;
+		RTW_PRINT_SEL(m, "MAC: %s fail: %u retry: %u\n",
+			      get_macaddr_str(mac_addr_str, m, mac), stats->tx_fail_cnt_sum, stats->tx_retry_cnt_sum);
 	} else
 		ret = -ENODATA;
 	return ret;
@@ -1284,6 +1258,7 @@ int proc_get_tx_stat(struct seq_file *m, void *v)
 	u32 i, macid_rec_idx = 0;
 	u8 bc_addr[ETH_ALEN] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 	u8 null_addr[ETH_ALEN] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+	char mac_addr_str[MAC_FMT_LEN];
 
 	if (!adapter->hal_func.reqtxrpt) {
 		RTW_PRINT_SEL(m, "Not support.\n");
@@ -1318,10 +1293,9 @@ int proc_get_tx_stat(struct seq_file *m, void *v)
 				RTW_PRINT_SEL(m, "failure_cnt :\t%u\n", pstats->tx_fail_cnt);
 				RTW_PRINT_SEL(m, "retry_cnt :\t%u\n\n", pstats->tx_retry_cnt);
 #else
-				RTW_PRINT_SEL(m, "MAC: " MAC_FMT " sent: %u fail: %u retry: %u\n",
-				MAC_ARG(&sta_mac[i][0]), pstats->tx_ok_cnt, pstats->tx_fail_cnt, pstats->tx_retry_cnt);
+				RTW_PRINT_SEL(m, "MAC: %s sent: %u fail: %u retry: %u\n",
+				get_macaddr_str(mac_addr_str, m, &sta_mac[i][0]), pstats->tx_ok_cnt, pstats->tx_fail_cnt, pstats->tx_retry_cnt);
 #endif /* ROKU_PRIVATE */
-
 			} else
 				RTW_PRINT_SEL(m, "STA is gone\n");
 		} else {
@@ -1397,8 +1371,13 @@ int proc_get_roam_flags(struct seq_file *m, void *v)
 {
 	struct net_device *dev = m->private;
 	_adapter *adapter = (_adapter *)rtw_netdev_priv(dev);
+	int i;
+	char str[4], *band = adapter->mlmepriv.roam_scan_order;
 
-	RTW_PRINT_SEL(m, "0x%02x\n", rtw_roam_flags(adapter));
+	for (i = 0; i < sizeof(str); i++)
+		str[i] = (band[i]==BAND_ON_24G)?'2':(band[i]==BAND_ON_5G)?'5':0;
+
+	RTW_PRINT_SEL(m, "0x%02x, order:%s\n", rtw_roam_flags(adapter), str);
 
 	return 0;
 }
@@ -1407,8 +1386,8 @@ ssize_t proc_set_roam_flags(struct file *file, const char __user *buffer, size_t
 {
 	struct net_device *dev = data;
 	_adapter *adapter = (_adapter *)rtw_netdev_priv(dev);
-
-	char tmp[32];
+	char tmp[32], str[8];
+	int num, i = 0;
 	u8 flags;
 
 	if (count < 1)
@@ -1421,10 +1400,18 @@ ssize_t proc_set_roam_flags(struct file *file, const char __user *buffer, size_t
 
 	if (buffer && !copy_from_user(tmp, buffer, count)) {
 
-		int num = sscanf(tmp, "%hhx", &flags);
+		num = sscanf(tmp, "%hhx %d", &flags, &i);
 
-		if (num == 1)
+		if (num >= 1)
 			rtw_assign_roam_flags(adapter, flags);
+
+		if (i > 0) {
+			sprintf(str, "%d", i);
+			for (i = 0; i < sizeof(adapter->mlmepriv.roam_scan_order); i++)
+				adapter->mlmepriv.roam_scan_order[i] = \
+					(str[i]=='2') ? BAND_ON_24G: \
+					(str[i]=='5') ? BAND_ON_5G:BAND_MAX;
+		}
 	}
 
 	return count;
@@ -2169,6 +2156,17 @@ int proc_get_scan_param(struct seq_file *m, void *v)
 #define SCAN_PARAM_VALUE_FMT "%-10u"
 #define SCAN_PARAM_TITLE_ARG , "scan_ch_ms"
 #define SCAN_PARAM_VALUE_ARG , ss->scan_ch_ms
+#if CONFIG_DFS
+#define SCAN_PARAM_TITLE_FMT_DFS " %14s"
+#define SCAN_PARAM_VALUE_FMT_DFS " %-14u"
+#define SCAN_PARAM_TITLE_ARG_DFS , "dfs_scan_ch_ms"
+#define SCAN_PARAM_VALUE_ARG_DFS , ss->dfs_scan_ch_ms
+#else
+#define SCAN_PARAM_TITLE_FMT_DFS ""
+#define SCAN_PARAM_VALUE_FMT_DFS ""
+#define SCAN_PARAM_TITLE_ARG_DFS
+#define SCAN_PARAM_VALUE_ARG_DFS
+#endif
 #ifdef CONFIG_80211N_HT
 #define SCAN_PARAM_TITLE_FMT_HT " %15s %13s"
 #define SCAN_PARAM_VALUE_FMT_HT " %-15u %-13u"
@@ -2194,20 +2192,24 @@ int proc_get_scan_param(struct seq_file *m, void *v)
 
 	RTW_PRINT_SEL(m,
 		SCAN_PARAM_TITLE_FMT
+		SCAN_PARAM_TITLE_FMT_DFS
 		SCAN_PARAM_TITLE_FMT_HT
 		SCAN_PARAM_TITLE_FMT_BACKOP
 		"\n"
 		SCAN_PARAM_TITLE_ARG
+		SCAN_PARAM_TITLE_ARG_DFS
 		SCAN_PARAM_TITLE_ARG_HT
 		SCAN_PARAM_TITLE_ARG_BACKOP
 	);
 
 	RTW_PRINT_SEL(m,
 		SCAN_PARAM_VALUE_FMT
+		SCAN_PARAM_VALUE_FMT_DFS
 		SCAN_PARAM_VALUE_FMT_HT
 		SCAN_PARAM_VALUE_FMT_BACKOP
 		"\n"
 		SCAN_PARAM_VALUE_ARG
+		SCAN_PARAM_VALUE_ARG_DFS
 		SCAN_PARAM_VALUE_ARG_HT
 		SCAN_PARAM_VALUE_ARG_BACKOP
 	);
@@ -2222,11 +2224,19 @@ ssize_t proc_set_scan_param(struct file *file, const char __user *buffer, size_t
 	struct mlme_ext_priv *mlmeext = &adapter->mlmeextpriv;
 	struct ss_res *ss = &mlmeext->sitesurvey_res;
 
-	char tmp[32] = {0};
+	char tmp[64] = {0};
 
 	u16 scan_ch_ms;
 #define SCAN_PARAM_INPUT_FMT "%hu"
 #define SCAN_PARAM_INPUT_ARG , &scan_ch_ms
+#if CONFIG_DFS
+	u16 dfs_scan_ch_ms;
+#define SCAN_PARAM_INPUT_FMT_DFS "%hu"
+#define SCAN_PARAM_INPUT_ARG_DFS , &dfs_scan_ch_ms
+#else
+#define SCAN_PARAM_INPUT_FMT_DFS ""
+#define SCAN_PARAM_INPUT_ARG_DFS
+#endif
 #ifdef CONFIG_80211N_HT
 	u8 rx_ampdu_accept;
 	u8 rx_ampdu_size;
@@ -2258,15 +2268,21 @@ ssize_t proc_set_scan_param(struct file *file, const char __user *buffer, size_t
 
 		int num = sscanf(tmp,
 			SCAN_PARAM_INPUT_FMT
+			SCAN_PARAM_INPUT_FMT_DFS
 			SCAN_PARAM_INPUT_FMT_HT
 			SCAN_PARAM_INPUT_FMT_BACKOP
 			SCAN_PARAM_INPUT_ARG
+			SCAN_PARAM_INPUT_ARG_DFS
 			SCAN_PARAM_INPUT_ARG_HT
 			SCAN_PARAM_INPUT_ARG_BACKOP
 		);
 
 		if (num-- > 0)
 			ss->scan_ch_ms = scan_ch_ms;
+#if CONFIG_DFS
+		if (num-- > 0)
+			ss->dfs_scan_ch_ms = dfs_scan_ch_ms;
+#endif
 #ifdef CONFIG_80211N_HT
 		if (num-- > 0)
 			ss->rx_ampdu_accept = rx_ampdu_accept;
@@ -2385,7 +2401,6 @@ ssize_t proc_set_survey_info(struct file *file, const char __user *buffer, size_
 			acs = 1;
 	}
 
-#if 1
 	ssc_chk = rtw_sitesurvey_condition_check(padapter, _FALSE);
 	if (ssc_chk != SS_ALLOW)
 		goto exit;
@@ -2397,49 +2412,6 @@ ssize_t proc_set_survey_info(struct file *file, const char __user *buffer, size_
 		RTW_INFO("scan abort!! adapter cannot use\n");
 		goto cancel_ps_deny;
 	}
-#else
-#ifdef CONFIG_MP_INCLUDED
-	if (rtw_mp_mode_check(padapter)) {
-		RTW_INFO("MP mode block Scan request\n");
-		goto exit;
-	}
-#endif
-	if (rtw_is_scan_deny(padapter)) {
-		RTW_INFO(FUNC_ADPT_FMT  ": scan deny\n", FUNC_ADPT_ARG(padapter));
-		goto exit;
-	}
-
-	rtw_ps_deny(padapter, PS_DENY_SCAN);
-	if (_FAIL == rtw_pwr_wakeup(padapter))
-		goto cancel_ps_deny;
-
-	if (!rtw_is_adapter_up(padapter)) {
-		RTW_INFO("scan abort!! adapter cannot use\n");
-		goto cancel_ps_deny;
-	}
-
-	if (rtw_mi_busy_traffic_check(padapter)) {
-		RTW_INFO("scan abort!! BusyTraffic == _TRUE\n");
-		goto cancel_ps_deny;
-	}
-
-	if (check_fwstate(pmlmepriv, WIFI_AP_STATE) && check_fwstate(pmlmepriv, WIFI_UNDER_WPS)) {
-		RTW_INFO("scan abort!! AP mode process WPS\n");
-		goto cancel_ps_deny;
-	}
-	if (check_fwstate(pmlmepriv, WIFI_UNDER_SURVEY | WIFI_UNDER_LINKING) == _TRUE) {
-		RTW_INFO("scan abort!! fwstate=0x%x\n", pmlmepriv->fw_state);
-		goto cancel_ps_deny;
-	}
-
-#ifdef CONFIG_CONCURRENT_MODE
-	if (rtw_mi_buddy_check_fwstate(padapter,
-		       WIFI_UNDER_SURVEY | WIFI_UNDER_LINKING | WIFI_UNDER_WPS)) {
-		RTW_INFO("scan abort!! buddy_fwstate check failed\n");
-		goto cancel_ps_deny;
-	}
-#endif
-#endif
 
 	if (acs) {
 		#ifdef CONFIG_RTW_ACS
@@ -2468,6 +2440,7 @@ int proc_get_infra_ap(struct seq_file *m, void *v)
 	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
 	struct wlan_network *cur_network = &(pmlmepriv->cur_network);
 	struct sta_priv *pstapriv = &padapter->stapriv;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	if (check_fwstate(pmlmepriv, WIFI_STATION_STATE)) {
 		psta = rtw_get_stainfo(pstapriv, cur_network->network.MacAddress);
@@ -2477,7 +2450,7 @@ int proc_get_infra_ap(struct seq_file *m, void *v)
 			struct recv_reorder_ctrl *preorder_ctrl;
 
 			RTW_PRINT_SEL(m, "SSID=%s\n", pmlmeinfo->network.Ssid.Ssid);
-			RTW_PRINT_SEL(m, "sta's macaddr:" MAC_FMT "\n", MAC_ARG(psta->cmn.mac_addr));
+			RTW_PRINT_SEL(m, "sta's macaddr:%s\n", get_macaddr_str(mac_addr_str, m, psta->cmn.mac_addr));
 			RTW_PRINT_SEL(m, "Supported rate=");
 			for (i = 0; i < NDIS_802_11_LENGTH_RATES_EX; i++) {
 				if (pmlmeinfo->SupportedRates_infra_ap[i] == 0)
@@ -2508,7 +2481,7 @@ int proc_get_infra_ap(struct seq_file *m, void *v)
 			}
 #endif
 		} else
-			RTW_PRINT_SEL(m, "can't get sta's macaddr, cur_network's macaddr:" MAC_FMT "\n", MAC_ARG(cur_network->network.MacAddress));
+			RTW_PRINT_SEL(m, "can't get sta's macaddr, cur_network's macaddr:%s\n", get_macaddr_str(mac_addr_str, m, cur_network->network.MacAddress));
 	} else
 		RTW_PRINT_SEL(m, "this only applies to STA mode\n");
 	return 0;
@@ -2536,6 +2509,69 @@ static int wireless_mode_to_str(u32 mode, char *str)
 	return strlen(str);
 }
 
+static void dump_ap_channel_rpt_ie(void *sel, struct mlme_ext_priv *pmlmeext)
+{
+	int i = 0;
+	if (pmlmeext->op_class != 0) {
+		RTW_PRINT_SEL(sel, "Operating Class=%d\n", pmlmeext->op_class);
+		while (i < MAX_CHANNEL_NUM && pmlmeext->channel_list[i] != 0) {
+			RTW_PRINT_SEL(sel, "Channel List = %d\n", pmlmeext->channel_list[i]);
+			i++;
+		}
+	}
+}
+
+static bool country_env_is_op_class(char env)
+{
+	switch (env) {
+	case ' ':
+	case 'O':
+	case 'I':
+	case 'X':
+		return false;
+	}
+
+	return true;;
+}
+
+static const char *country_env_str(char env)
+{
+	switch (env) {
+	case ' ':
+		return "ANY";
+	case 'O':
+		return "INDOOR";
+	case 'I':
+		return "OUTDOOR";
+	case 'X':
+		return "NONCOUNTRY";
+	default:
+		return "OPERATING_ClASS";
+	}
+}
+
+static void dump_country_element_ie(void *sel, struct mlme_ext_priv *pmlmeext)
+{
+	int i = 0;
+	/* check the country code valid or not.*/
+	if (is_alpha(pmlmeext->country[0]) == _FALSE
+	    || is_alpha(pmlmeext->country[1]) == _FALSE)
+		return;
+
+	RTW_PRINT_SEL(sel, "country=%c%c\n", pmlmeext->country[0], pmlmeext->country[1]);
+	if (country_env_is_op_class(pmlmeext->country[2]))
+		RTW_PRINT_SEL(sel, "Operating class=0x%02x\n", pmlmeext->country[2]);
+	else
+		RTW_PRINT_SEL(sel, "Environment=%s\n", country_env_str(pmlmeext->country[2]));
+
+	while (i < MAX_CHANNEL_NUM && pmlmeext->ch_info[i].first_ch != 0) {
+		RTW_PRINT_SEL(sel, "First channel number = %d ", pmlmeext->ch_info[i].first_ch);
+		RTW_PRINT_SEL(sel, "Number of channel = %d ", pmlmeext->ch_info[i].num_of_ch);
+		RTW_PRINT_SEL(sel, "Maximum Transmit power level = %d dBm\n", pmlmeext->ch_info[i].power_level);
+		i++;
+	}
+}
+
 int proc_get_ap_info(struct seq_file *m, void *v)
 {
 	struct net_device *dev = m->private;
@@ -2547,6 +2583,7 @@ int proc_get_ap_info(struct seq_file *m, void *v)
 	struct mlme_ext_info	*pmlmeinfo = &(pmlmeext->mlmext_info);
 	struct sta_priv *pstapriv = &padapter->stapriv;
 	char wl_mode[16];
+	char mac_addr_str[MAC_FMT_LEN];
 
 	/* ap vendor */
 	char vendor[VENDOR_NAME_LEN] = {0};
@@ -2557,11 +2594,15 @@ int proc_get_ap_info(struct seq_file *m, void *v)
 	if (psta) {
 		wireless_mode_to_str(psta->wireless_mode, wl_mode);
 		RTW_PRINT_SEL(m, "SSID=%s\n", cur_network->network.Ssid.Ssid);
-		RTW_PRINT_SEL(m, "sta's macaddr:" MAC_FMT "\n", MAC_ARG(psta->cmn.mac_addr));
+		RTW_PRINT_SEL(m, "sta's macaddr:%s\n", get_macaddr_str(mac_addr_str, m, psta->cmn.mac_addr));
 		RTW_PRINT_SEL(m, "cur_channel=%d, cur_bwmode=%d(%s), cur_ch_offset=%d\n", pmlmeext->cur_channel, pmlmeext->cur_bwmode, ch_width_str(pmlmeext->cur_bwmode), pmlmeext->cur_ch_offset);
 		RTW_PRINT_SEL(m, "wireless_mode=0x%x(%s), rtsen=%d, cts2slef=%d\n", psta->wireless_mode, wl_mode, psta->rtsen, psta->cts2self);
 		RTW_PRINT_SEL(m, "state=0x%x, aid=%d, macid=%d, raid=%d\n",
 			psta->state, psta->cmn.aid, psta->cmn.mac_id, psta->cmn.ra_info.rate_id);
+		if (MLME_IS_STA(padapter)) {
+			dump_country_element_ie(m, pmlmeext);
+			dump_ap_channel_rpt_ie(m, pmlmeext);
+		}
 #ifdef CONFIG_80211N_HT
 		RTW_PRINT_SEL(m, "qos_en=%d, ht_en=%d, init_rate=%d\n", psta->qos_option, psta->htpriv.ht_option, psta->init_rate);
 		RTW_PRINT_SEL(m, "bwmode=%d, ch_offset=%d, sgi_20m=%d,sgi_40m=%d\n"
@@ -2577,7 +2618,7 @@ int proc_get_ap_info(struct seq_file *m, void *v)
 #endif
 		sta_rx_reorder_ctl_dump(m, psta);
 	} else
-		RTW_PRINT_SEL(m, "can't get sta's macaddr, cur_network's macaddr:" MAC_FMT "\n", MAC_ARG(cur_network->network.MacAddress));
+		RTW_PRINT_SEL(m, "can't get sta's macaddr, cur_network's macaddr:%s\n", get_macaddr_str(mac_addr_str, m, cur_network->network.MacAddress));
 
 	return 0;
 }
@@ -2644,7 +2685,6 @@ ssize_t proc_reset_trx_info(struct file *file, const char __user *buffer, size_t
 			precvpriv->dbg_rx_ampdu_window_shift_cnt = 0;
 			precvpriv->dbg_rx_conflic_mac_addr_cnt = 0;
 			precvpriv->dbg_rx_drop_count = 0;
-			precvpriv->rtp_drop_count = 0;
 			/* Reset ip packet statistic */
 			rtw_rx_dbg_ip_statistic_rest(&(precvpriv->ip_statistic), 0);
 		} else if ((num == 1) && (cnt == 2)) {
@@ -2715,7 +2755,6 @@ int proc_get_trx_info(struct seq_file *m, void *v)
 	RTW_PRINT_SEL(m, "Rx: AMPDU BA window shift Count: %llu\n", (unsigned long long)precvpriv->dbg_rx_ampdu_window_shift_cnt);
 	/*The same mac addr counts*/
 	RTW_PRINT_SEL(m, "Rx: Conflict MAC Address Frames Count: %llu\n", (unsigned long long)precvpriv->dbg_rx_conflic_mac_addr_cnt);
-	RTW_PRINT_SEL(m, "RX: Total RTP packet dropped count: %llu\n", precvpriv->rtp_drop_count);
 
 	if (precvpriv->ip_statistic.enabled) {
 		RTW_PRINT_SEL(m,"Rx : %u IP Packets, Frag %u at "IP_FMT":%u\n",
@@ -3537,6 +3576,7 @@ int proc_get_huawei_trx_info(struct seq_file *sel, void *v)
 	struct hal_spec_t *hal_spec = GET_HAL_SPEC(padapter);
 	struct rx_raw_rssi *psample_pkt_rssi = &padapter->recvpriv.raw_rssi_info;
 #endif
+	char mac_addr_str[MAC_FMT_LEN];
 
 	if (!dm->is_linked) {
 		RTW_PRINT_SEL(sel, "NO link\n\n");
@@ -3550,7 +3590,7 @@ int proc_get_huawei_trx_info(struct seq_file *sel, void *v)
 			if (!psta)
 				continue;
 
-			RTW_PRINT_SEL(sel, "STA [" MAC_FMT "]\n", MAC_ARG(psta->cmn.mac_addr));
+			RTW_PRINT_SEL(sel, "STA [%s]\n", get_macaddr_str(mac_addr_str, sel, psta->cmn.mac_addr));
 
 			ra_info = &psta->cmn.ra_info;
 			curr_tx_sgi = rtw_get_current_tx_sgi(padapter, psta);
@@ -4766,6 +4806,7 @@ int proc_get_all_sta_info(struct seq_file *m, void *v)
 	struct sta_priv *pstapriv = &padapter->stapriv;
 	int i;
 	_list	*plist, *phead;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	RTW_MAP_DUMP_SEL(m, "sta_dz_bitmap=", pstapriv->sta_dz_bitmap, pstapriv->aid_bmp_len);
 	RTW_MAP_DUMP_SEL(m, "tim_bitmap=", pstapriv->tim_bitmap, pstapriv->aid_bmp_len);
@@ -4784,7 +4825,7 @@ int proc_get_all_sta_info(struct seq_file *m, void *v)
 			/* if(extra_arg == psta->cmn.aid) */
 			{
 				RTW_PRINT_SEL(m, "==============================\n");
-				RTW_PRINT_SEL(m, "sta's macaddr:" MAC_FMT "\n", MAC_ARG(psta->cmn.mac_addr));
+				RTW_PRINT_SEL(m, "sta's macaddr:%s\n", get_macaddr_str(mac_addr_str, m, psta->cmn.mac_addr));
 				RTW_PRINT_SEL(m, "rtsen=%d, cts2slef=%d\n", psta->rtsen, psta->cts2self);
 				RTW_PRINT_SEL(m, "state=0x%x, aid=%d, macid=%d, raid=%d\n",
 					psta->state, psta->cmn.aid, psta->cmn.mac_id, psta->cmn.ra_info.rate_id);
@@ -4874,21 +4915,21 @@ int proc_get_all_sta_info(struct seq_file *m, void *v)
 
 #endif
 
-#if defined(CONFIG_RTKM) && defined(CONFIG_PREALLOC_RX_SKB_BUFFER)
-int proc_get_rtkm_skb(struct seq_file *m, void *v)
+#ifdef CONFIG_PREALLOC_RX_SKB_BUFFER
+int proc_get_rtkm_info(struct seq_file *m, void *v)
 {
 #ifdef CONFIG_USB_HCI
 	struct net_device *dev = m->private;
 	_adapter *padapter = (_adapter *)rtw_netdev_priv(dev);
-	struct recv_priv *precvpriv = &padapter->recvpriv;
+	struct recv_priv	*precvpriv = &padapter->recvpriv;
 	struct recv_buf *precvbuf;
 
 	precvbuf = (struct recv_buf *)precvpriv->precv_buf;
 #endif /* CONFIG_USB_HCI */
+
 	RTW_PRINT_SEL(m, "============[RTKM Info]============\n");
-	RTW_PRINT_SEL(m, "RTKM_MAX_NR_PREALLOC_RECV_SKB: %d\n",
-		      rtkm_get_max_nr_rx_skb());
-	RTW_PRINT_SEL(m, "RTKM_MAX_RECVBUF_SZ: %d\n", rtkm_get_max_buff_size());
+	RTW_PRINT_SEL(m, "MAX_RTKM_NR_PREALLOC_RECV_SKB: %d\n", rtw_rtkm_get_nr_recv_skb());
+	RTW_PRINT_SEL(m, "MAX_RTKM_RECVBUF_SZ: %d\n", rtw_rtkm_get_buff_size());
 
 	RTW_PRINT_SEL(m, "============[Driver Info]============\n");
 	RTW_PRINT_SEL(m, "NR_PREALLOC_RECV_SKB: %d\n", NR_PREALLOC_RECV_SKB);
@@ -4901,38 +4942,6 @@ int proc_get_rtkm_skb(struct seq_file *m, void *v)
 	return 0;
 }
 #endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
-
-#ifdef CONFIG_RTKM
-int proc_get_rtkm_info(struct seq_file *m, void *v)
-{
-	rtkm_dump_mstatus(m);
-	return 0;
-}
-
-ssize_t proc_set_rtkm_info(struct file *file, const char __user *buffer,
-			   size_t count, loff_t *pos, void *data)
-{
-	char tmp[32];
-	unsigned int mask;
-
-	if (count < 1)
-		return -EFAULT;
-
-	if (count > sizeof(tmp)) {
-		rtw_warn_on(1);
-		return -EFAULT;
-	}
-
-	if (buffer && !copy_from_user(tmp, buffer, count)) {
-		int num = sscanf(tmp, "%x", &mask);
-
-		if (num == 1)
-			rtkm_set_trace(mask);
-	}
-
-	return count;
-}
-#endif /* CONFIG_RTKM */
 
 #ifdef DBG_MEMORY_LEAK
 #include <asm/atomic.h>
@@ -6445,7 +6454,6 @@ ssize_t proc_set_wowlan_gpio_info(struct file *file, const char __user *buffer,
 	char tmp[32] = {0};
 	int num = 0;
 	u32 is_high_active = 0;
-	u8 val8 = 0;
 
 	if (count < 1)
 		return -EFAULT;
@@ -6478,9 +6486,10 @@ ssize_t proc_set_wowlan_gpio_info(struct file *file, const char __user *buffer,
 			rtw_hal_set_output_gpio(padapter, pwrpriv->wowlan_gpio_index,
 				GPIO_OUTPUT_LOW);
 #else
-		val8 = (pwrpriv->is_high_active == 0) ? 1 : 0;
+		rtw_set_gpio_dft_lvl(padapter);
 		rtw_hal_switch_gpio_wl_ctrl(padapter, pwrpriv->wowlan_gpio_index, _TRUE);
-		rtw_hal_set_output_gpio(padapter, pwrpriv->wowlan_gpio_index, val8);
+		rtw_hal_set_output_gpio(padapter, pwrpriv->wowlan_gpio_index,
+					pwrpriv->wowlan_gpio_output_state);
 #endif
 		rtw_ps_deny_cancel(padapter, PS_DENY_IOCTL);
 
@@ -6500,6 +6509,8 @@ int proc_get_p2p_wowlan_info(struct seq_file *m, void *v)
 	_adapter *padapter = (_adapter *)rtw_netdev_priv(dev);
 	struct wifidirect_info	*pwdinfo = &(padapter->wdinfo);
 	struct p2p_wowlan_info	 peerinfo = pwdinfo->p2p_wow_info;
+	char mac_addr_str[MAC_FMT_LEN];
+
 	if (_TRUE == peerinfo.is_trigger) {
 		RTW_PRINT_SEL(m, "is_trigger: TRUE\n");
 		switch (peerinfo.wowlan_recv_frame_type) {
@@ -6515,7 +6526,7 @@ int proc_get_p2p_wowlan_info(struct seq_file *m, void *v)
 		default:
 			break;
 		}
-		RTW_PRINT_SEL(m, "Peer Addr: "MAC_FMT"\n", MAC_ARG(peerinfo.wowlan_peer_addr));
+		RTW_PRINT_SEL(m, "Peer Addr: %s\n", get_macaddr_str(mac_addr_str, m, peerinfo.wowlan_peer_addr));
 		RTW_PRINT_SEL(m, "Peer WPS Config: %x\n", peerinfo.wowlan_peer_wpsconfig);
 		RTW_PRINT_SEL(m, "Persistent Group: %d\n", peerinfo.wowlan_peer_is_persistent);
 		RTW_PRINT_SEL(m, "Intivation Type: %d\n", peerinfo.wowlan_peer_invitation_type);
@@ -6967,13 +6978,14 @@ static int proc_tdls_display_network_info(struct seq_file *m)
 	struct wlan_network *cur_network = &(pmlmepriv->cur_network);
 	int i = 0;
 	u8 SpaceBtwnItemAndValue = TDLS_DBG_INFO_SPACE_BTWN_ITEM_AND_VALUE;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	/* Display the linked AP/GO info */
 	RTW_PRINT_SEL(m, "============[Associated AP/GO Info]============\n");
 
 	if ((pmlmepriv->fw_state & WIFI_STATION_STATE) && (pmlmepriv->fw_state & WIFI_ASOC_STATE)) {
 		RTW_PRINT_SEL(m, "%-*s = %s\n", SpaceBtwnItemAndValue, "BSSID", cur_network->network.Ssid.Ssid);
-		RTW_PRINT_SEL(m, "%-*s = "MAC_FMT"\n", SpaceBtwnItemAndValue, "Mac Address", MAC_ARG(cur_network->network.MacAddress));
+		RTW_PRINT_SEL(m, "%-*s = %s\n", SpaceBtwnItemAndValue, "Mac Address", get_macaddr_str(mac_addr_str, m, cur_network->network.MacAddress));
 
 		RTW_PRINT_SEL(m, "%-*s = ", SpaceBtwnItemAndValue, "Wireless Mode");
 		for (i = 0; i < 8; i++) {
@@ -7089,6 +7101,7 @@ static int proc_tdls_display_tdls_sta_info(struct seq_file *m)
 	u8 SpaceBtwnItemAndValueTmp = 0;
 	u8 NumOfTdlsStaToShow = 0;
 	BOOLEAN FirstMatchFound = _FALSE;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	/* Search for TDLS sta info to display */
 	_enter_critical_bh(&pstapriv->sta_hash_lock, &irqL);
@@ -7101,7 +7114,7 @@ static int proc_tdls_display_tdls_sta_info(struct seq_file *m)
 			if (psta->tdls_sta_state != TDLS_STATE_NONE) {
 				/* We got one TDLS sta info to show */
 				RTW_PRINT_SEL(m, "============[TDLS Peer STA Info: STA %d]============\n", ++NumOfTdlsStaToShow);
-				RTW_PRINT_SEL(m, "%-*s = "MAC_FMT"\n", SpaceBtwnItemAndValue, "Mac Address", MAC_ARG(psta->cmn.mac_addr));
+				RTW_PRINT_SEL(m, "%-*s = %s\n", SpaceBtwnItemAndValue, "Mac Address", get_macaddr_str(mac_addr_str, m, psta->cmn.mac_addr));
 				RTW_PRINT_SEL(m, "%-*s =", SpaceBtwnItemAndValue, "TDLS STA State");
 				SpaceBtwnItemAndValueTmp = 0;
 				FirstMatchFound = _FALSE;
@@ -8421,6 +8434,58 @@ int proc_get_fw_offload(struct seq_file *m, void *v)
 	RTW_PRINT_SEL(m, "Channel switch FW offload:%s\n", hal->ch_switch_offload?"enable":"disable");
 	return 0;
 }
+
+ssize_t proc_set_igi_offset(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data)
+{
+	struct net_device *dev = data;
+	_adapter *adapter = (_adapter *)rtw_netdev_priv(dev);
+	_adapter *pri_adapter = GET_PRIMARY_ADAPTER(adapter);
+	HAL_DATA_TYPE *hal = GET_HAL_DATA(adapter);
+	char tmp[32];
+	s32 igi_offset = 0;
+
+	if (buffer == NULL) {
+		RTW_INFO("input buffer is NULL!\n");
+		return -EFAULT;
+	}
+
+	if (count < 1) {
+		RTW_INFO("input length is 0!\n");
+		return -EFAULT;
+	}
+
+	if (count > sizeof(tmp)) {
+		RTW_INFO("input length is too large\n");
+		rtw_warn_on(1);
+		return -EFAULT;
+	}
+
+	if (buffer && !copy_from_user(tmp, buffer, count)) {
+		int num = sscanf(tmp, "%d", &igi_offset);
+
+		if (num != 1) {
+			RTW_INFO("input parameters != 1\n");
+			return -EINVAL;
+		}
+
+		if (hal->igi_offset != igi_offset)
+			hal->igi_offset = igi_offset;
+	}
+
+	return count;
+}
+
+int proc_get_igi_offset(struct seq_file *m, void *v)
+{
+	struct net_device *dev = m->private;
+	_adapter *adapter = (_adapter *)rtw_netdev_priv(dev);
+	HAL_DATA_TYPE *hal = GET_HAL_DATA(adapter);
+
+
+	RTW_PRINT_SEL(m, "IGI offset:%d\n", hal->igi_offset);
+	return 0;
+}
+
 #ifdef CONFIG_FW_HANDLE_TXBCN
 extern void rtw_hal_set_fw_ap_bcn_offload_cmd(_adapter *adapter, bool fw_bcn_en, u8 tbtt_rpt_map);
 ssize_t proc_set_fw_tbtt_rpt(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data)
@@ -8838,6 +8903,7 @@ int proc_get_smps(struct seq_file *m, void *v)
 }
 #endif /*CONFIG_SUPPORT_STATIC_SMPS*/
 
+#ifdef CONFIG_ECSA
 #if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
 ssize_t proc_set_ap_csa_cnt(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data)
 {
@@ -8896,6 +8962,188 @@ int proc_get_ap_csa_cnt(struct seq_file *m, void *v)
 	return 0;
 }
 #endif
+#ifdef PRIVATE_R
+ssize_t proc_set_p2p_park_ch(struct file *file, const char __user *buffer, size_t count, loff_t *pos, void *data)
+{
+	struct net_device *dev = data;
+	_adapter *a = (_adapter *)rtw_netdev_priv(dev);
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(a);
+	char tmp[32];
+	u8 ch = 36;
+
+	if (count < 1) {
+		RTW_INFO("argument size is less than 1\n");
+		return -EFAULT;
+	}
+
+	if (count > sizeof(tmp)) {
+		rtw_warn_on(1);
+		return -EFAULT;
+	}
+
+	if (buffer && !copy_from_user(tmp, buffer, count)) {
+		int num = sscanf(tmp, "%hhu", &ch);
+		if (num !=  1)
+			return count;
+	}
+
+	if (ch != 36 && ch != 149)
+		RTW_ERR("Only CH 36 or CH 149 is allowed\n");
+	else {
+		rfctl->ch_sel_pref_band = BAND_ON_5G;
+		rfctl->ch_sel_pref_ch = ch;
+	}
+
+	return count;
+}
+
+int proc_get_p2p_park_ch(struct seq_file *m, void *v)
+{
+	struct net_device *dev = m->private;
+	_adapter *a = (_adapter *)rtw_netdev_priv(dev);
+	struct rf_ctl_t *rfctl = adapter_to_rfctl(a);
+
+	RTW_PRINT_SEL(m, "p2p_park_ch: %u\n", rfctl->ch_sel_pref_ch);
+
+	return 0;
+}
+#endif /* PRIVATE_R */
+#endif /* CONFIG_ECSA */
+
+int proc_get_disconnect_info(struct seq_file *m, void *v)
+{
+	struct net_device *dev = m->private;
+	_adapter *padapter = (_adapter *)rtw_netdev_priv(dev);
+	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
+	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
+	char *disconnect_reason = "";
+	char *illegal_beacon_reason = "";
+
+	if (pmlmeinfo) {
+		switch (pmlmeinfo->disconnect_code) {
+		case DISCONNECTION_NOT_YET_OCCUR:
+			disconnect_reason = "Disconnection has not yet occurred.";
+			break;
+		case DISCONNECTION_BY_SYSTEM_DUE_TO_HIGH_LAYER_COMMAND:
+			disconnect_reason = "System requests to disconnect by command.";
+			break;
+		case DISCONNECTION_BY_SYSTEM_DUE_TO_NET_DEVICE_DOWN:
+			disconnect_reason = "System makes net_device down to cause disconnection.";
+			break;
+		case DISCONNECTION_BY_SYSTEM_DUE_TO_SYSTEM_IN_SUSPEND:
+			disconnect_reason = "System enters suspend state to cause disconnection.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_CONNECTION_EXIST:
+			disconnect_reason = "The connection is exist so it triggers disconnection when joinbss.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_EACH_IFACE_CHBW_NOT_SYNC:
+			disconnect_reason = "Multiple interfaces do not synchronize channel and bandwidth when joinbss.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_DFS_DETECTION:
+			disconnect_reason = "DFS Slave mechanism detects radar to cause disconnection.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_IOCTL_DBG_PORT:
+			disconnect_reason = "Using ioctl dbg port command to accomplish disconnection.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_AP_BEACON_CHANGED:
+			disconnect_reason = "AP's beacon content was changed to cause disconnection.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_KEEPALIVE_TIMEOUT:
+			disconnect_reason = "Maybe AP disappears to trigger station keepalive timeout and connection break.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_LAYER2_ROAMING_TERMINATE:
+			disconnect_reason = "Layer2 roaming terminated to trigger disconnection.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_JOINBSS_TIMEOUT:
+			disconnect_reason = "Station joinbss process is timeout to trigger disconnection.";
+			break;
+		case DISCONNECTION_BY_FW_DUE_TO_FW_DECISION_IN_WOW_RESUME:
+			disconnect_reason = "FW decides to disconnect in WOW resume flow.";
+			break;
+		case DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DISASSOC_IN_WOW_RESUME:
+			disconnect_reason = "Receiving Disassociation frame from AP to cause disconnection in WOW resume flow.";
+			break;
+		case DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DEAUTH_IN_WOW_RESUME:
+			disconnect_reason = "Receiving Deauth frame from AP to cause disconnection in WOW resume flow.";
+			break;
+		case DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DEAUTH:
+			disconnect_reason = "Receiving Deauth frame from AP to cause disconnection.";
+			break;
+		case DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DISASSOC:
+			disconnect_reason = "Receiving Disassociation frame from AP to cause disconnection.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_RECEIVE_CSA_NON_DFS:
+			disconnect_reason = "Disconnection due to AP switched to unsupported channel.";
+			break;
+		case DISCONNECTION_BY_DRIVER_DUE_TO_RECEIVE_CSA_DFS:
+			disconnect_reason = "Disconnection due to AP switched to unsupported DFS channel.";
+			break;
+		default:
+			disconnect_reason = "Unspecified";
+			break;
+		}
+
+		RTW_PRINT_SEL(m, "occurred disconnection time = %d\n", pmlmeinfo->disconnect_occurred_time);
+		RTW_PRINT_SEL(m, "disconnect code = %d\n", pmlmeinfo->disconnect_code);
+		RTW_PRINT_SEL(m, "last disconnect reason: %s\n", disconnect_reason);
+		RTW_PRINT_SEL(m, "beacon code: %d\n", pmlmeinfo->illegal_beacon_code);
+		if (pmlmeinfo->disconnect_code == DISCONNECTION_BY_DRIVER_DUE_TO_AP_BEACON_CHANGED) {
+			if (pmlmeinfo->illegal_beacon_code & SSID_CHANGED)
+				RTW_PRINT_SEL(m, "illegal beacon reason: The SSID of beacon is changed.\n");
+			if (pmlmeinfo->illegal_beacon_code & SSID_LENGTH_CHANGED)
+				RTW_PRINT_SEL(m, "illegal beacon reason: The SSID length of beacon is changed.\n");
+			if (pmlmeinfo->illegal_beacon_code & BEACON_CHANNEL_CHANGED)
+				RTW_PRINT_SEL(m, "illegal beacon reason: The Beacon channel of beacon is changed.\n");
+			if (pmlmeinfo->illegal_beacon_code & ENCRYPT_PROTOCOL_CHANGED)
+				RTW_PRINT_SEL(m, "illegal beacon reason: The Encrypt protocol of beacon is changed.\n");
+			if (pmlmeinfo->illegal_beacon_code & PAIRWISE_CIPHER_CHANGED)
+				RTW_PRINT_SEL(m, "illegal beacon reason: The Pairwise cipheris of beacon changed.\n");
+			if (pmlmeinfo->illegal_beacon_code & GROUP_CIPHER_CHANGED)
+				RTW_PRINT_SEL(m, "illegal beacon reason: The Group cipher of beacon is changed.\n");
+			if (pmlmeinfo->illegal_beacon_code & IS_8021X_CHANGED)
+				RTW_PRINT_SEL(m, "illegal beacon reason: The 802.1x of beacon is changed.\n");
+		} else {
+			RTW_PRINT_SEL(m, "illegal beacon reason: NA.\n");
+		}
+
+		RTW_PRINT_SEL(m, "Wi-Fi reason code: %d\n",
+			(pmlmeinfo->disconnect_code) ? pmlmeinfo->wifi_reason_code : 0);
+	}
+	return 0;
+}
+
+ssize_t proc_set_disconnect_info(struct file *file, const char __user *buffer,
+				 size_t count, loff_t *pos, void *data)
+{
+	struct net_device *dev = data;
+	_adapter *padapter = (_adapter *)rtw_netdev_priv(dev);
+	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
+	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
+	char tmp[32];
+	u8 clear;
+
+	if (!pmlmeinfo)
+		return -EPERM;
+
+	if (count < 1)
+		return -EFAULT;
+
+	if (count > sizeof(tmp)) {
+		rtw_warn_on(1);
+		return -EFAULT;
+	}
+
+	if (buffer && !copy_from_user(tmp, buffer, count)) {
+		int num = sscanf(tmp, "%hhd", &clear);
+		if (num == 1 && clear == 0) {
+			pmlmeinfo->disconnect_occurred_time = 0;
+			pmlmeinfo->disconnect_code = DISCONNECTION_NOT_YET_OCCUR;
+			pmlmeinfo->illegal_beacon_code = 0;
+		}
+	}
+
+	return count;
+}
 
 #endif /* CONFIG_PROC_DEBUG */
 #define RTW_BUFDUMP_BSIZE		16

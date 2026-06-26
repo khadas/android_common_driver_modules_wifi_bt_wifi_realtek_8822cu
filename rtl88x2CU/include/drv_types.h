@@ -60,8 +60,13 @@ typedef struct _ADAPTER _adapter, ADAPTER, *PADAPTER;
 #include <rtw_debug.h>
 #include <cmn_info/rtw_sta_info.h>
 #include <rtw_rf.h>
+#include "../core/rtw_ch_utils.h"
 #include "../core/rtw_chset.h"
 #include "../core/rtw_chplan.h"
+#include "../core/rtw_opc_utils.h"
+#include "../core/rtw_opc_pref.h"
+#include "../core/rtw_dfs.h"
+#include "../core/rtw_txpwr.h"
 
 #ifdef CONFIG_80211N_HT
 	#include <rtw_ht.h>
@@ -69,6 +74,10 @@ typedef struct _ADAPTER _adapter, ADAPTER, *PADAPTER;
 
 #ifdef CONFIG_80211AC_VHT
 	#include <rtw_vht.h>
+#endif
+
+#ifdef CONFIG_80211AX_HE
+	#include <rtw_he.h>
 #endif
 
 #include <rtw_cmd.h>
@@ -114,10 +123,9 @@ typedef struct _ADAPTER _adapter, ADAPTER, *PADAPTER;
 #include <sta_info.h>
 #include <rtw_event.h>
 #include <rtw_mlme_ext.h>
-#include "../core/rtw_dfs.h"
-#include "../core/rtw_txpwr.h"
 #include <rtw_mi.h>
 #include <rtw_ap.h>
+#include <rtw_csa.h>
 #ifdef CONFIG_RTW_WDS
 #include "../core/wds/rtw_wds.h"
 #endif
@@ -192,6 +200,10 @@ struct specific_device_id {
 	u16		idProduct;
 
 };
+
+#define EFUSE_FILE_ENM_DISABLE	0
+#define EFUSE_FILE_ENM_PREF_HW	1
+#define EFUSE_FILE_ENM_PREF_SW	2
 
 struct registry_priv {
 	u8	chip_version;
@@ -348,6 +360,7 @@ struct registry_priv {
 
 #ifdef CONFIG_REGD_SRC_FROM_OS
 	enum regd_src_t regd_src;
+	bool regd_src_os_11d;
 #endif
 	bool init_regd_always_apply;
 	bool user_regd_always_apply;
@@ -357,8 +370,10 @@ struct registry_priv {
 #if CONFIG_IEEE80211_BAND_6GHZ
 	u8 channel_plan_6g;
 	u8 excl_chs_6g[MAX_CHANNEL_NUM_6G];
+	enum rtw_env_t env;
 #endif
 	u8 dis_ch_flags;
+	char extra_alpha2[2];
 	u32 bcn_hint_valid_ms;
 
 	u8	full_ch_in_p2p_handshake; /* 0: reply only softap channel, 1: reply full channel list*/
@@ -385,6 +400,9 @@ struct registry_priv {
 
 	u8	hw_wps_pbc;/* 0:disable,1:enable */
 
+#ifdef CONFIG_EFUSE_CONFIG_FILE
+	u8	efuse_file_en_mode; /* EFUSE_FILE_ENM_XXX */
+#endif
 #ifdef CONFIG_ADAPTOR_INFO_CACHING_FILE
 	char	adaptor_info_caching_file_path[PATH_LENGTH_MAX];
 #endif
@@ -402,7 +420,9 @@ struct registry_priv {
 	u8 country_ie_slave_flags;
 	u8 country_ie_slave_en_role;
 	u8 country_ie_slave_en_ifbmp;
+	u8 country_ie_slave_scan_band_bmp;
 	u32 country_ie_slave_scan_int_ms;
+	u32 country_ie_slave_scan_urgent_ms;
 #endif
 
 	u8 ifname[16];
@@ -458,6 +478,7 @@ struct registry_priv {
 	u8 edcca_mode_sel;
 	s8 adaptivity_th_l2h_ini;
 	s8 adaptivity_th_edcca_hl_diff;
+	u8 adaptivity_idle_probability;
 
 	u8 boffefusemask;
 	BOOLEAN bFileMaskEfuse;
@@ -588,6 +609,7 @@ struct registry_priv {
 #if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
 	u8 ap_csa_cnt;
 #endif
+	s8 igi_offset;
 };
 
 /* For registry parameters */
@@ -648,8 +670,10 @@ struct registry_priv {
 
 #ifdef CONFIG_REGD_SRC_FROM_OS
 #define REGSTY_REGD_SRC_FROM_OS(regsty) ((regsty)->regd_src == REGD_SRC_OS)
+#define REGSTY_REGD_SRC_OS_11D(regsty) (REGSTY_REGD_SRC_FROM_OS(regsty) && (regsty)->regd_src_os_11d)
 #else
 #define REGSTY_REGD_SRC_FROM_OS(regsty) 0
+#define REGSTY_REGD_SRC_OS_11D(regsty) 0
 #endif
 
 typedef struct rtw_if_operations {
@@ -700,6 +724,8 @@ enum _IFACE_ID {
 };
 
 #define VIF_START_ID	1
+
+#define MAX_IFACE_LINK_BMP_SIZE (CONFIG_IFACE_NUMBER) /* this branch support one link only */
 
 #ifdef CONFIG_DBG_COUNTER
 
@@ -1053,8 +1079,6 @@ struct macid_ctl_t {
 #define COUNTRY_IE_SLAVE_EN_ROLE_STA	BIT0 /* pure STA mode */
 #define COUNTRY_IE_SLAVE_EN_ROLE_GC		BIT1 /* P2P group client */
 
-#define MAX_CSA_CNT 10
-
 struct rf_ctl_t {
 	bool disable_sw_chplan;
 
@@ -1064,9 +1088,11 @@ struct rf_ctl_t {
 	u8 domain_code;
 #if CONFIG_IEEE80211_BAND_6GHZ
 	u8 domain_code_6g;
+	u8 env_bmp;
+	u8 chplan_6g_cate_bmp;
 #endif
 
-#if defined(CONFIG_80211AX_HE) || defined(CONFIG_80211AC_VHT) || CONFIG_IEEE80211_BAND_5GHZ
+#ifdef CONFIG_CHPLAN_PROTO_EN
 	u8 proto_en;
 #endif
 	u8 dis_ch_flags;
@@ -1082,6 +1108,7 @@ struct rf_ctl_t {
 	bool user_regd_always_apply;
 	struct regd_req_t init_req;
 	struct regd_req_t *user_req;
+	struct regd_req_t *extra_req;
 
 	u32 bcn_hint_valid_ms; /* the length of time beacon hint continue */
 
@@ -1091,18 +1118,39 @@ struct rf_ctl_t {
 
 	u8 cis_en_role; /* per link cis enable role, see COUNTRY_IE_SLAVE_EN_ROLE_XXX, used when CISF_ENV_BSS is not set */
 	u8 cis_en_ifbmp; /* per link cis enable iface bitmap, used when CISF_ENV_BSS is not set */
-	u32 cis_scan_int_ms; /* 0 means no env BSS scan triggerred by driver self, used when CISF_ENV_BSS is set */
+	u8 cis_scan_band_bmp; /* the band bitmap  to do env BSS scan triggered by driver self, used when CISF_ENV_BSS is set */
+	u32 cis_scan_int_ms; /* the interval in ms of env BSS scan triggered by driver self, used when CISF_ENV_BSS is set */
+	u32 cis_scan_urgent_ms; /* time in ms when env BSS scan is not completed for,  urgent env BSS scan will be triggered */
 
+	bool init_user_req_is_ww;
 	bool cis_enabled; /* enable status */
+	bool collect_link_cisr;
+	bool collect_network_cisr;
 
-	/* per link cis status, used when CISF_ENV_BSS is not set */
-	u8 *recv_country_ie[CONFIG_IFACE_NUMBER][RTW_RLINK_MAX];
-	u32 recv_country_ie_len[CONFIG_IFACE_NUMBER][RTW_RLINK_MAX];
+	/* per link cis status */
+	u8 recv_country_str[CONFIG_IFACE_NUMBER][RTW_RLINK_MAX][3];
+	#if CONFIG_IEEE80211_BAND_6GHZ
+	enum country_ie_slave_6g_reg_info recv_6g_reg_info[CONFIG_IFACE_NUMBER][RTW_RLINK_MAX];
+	struct rtw_tpe_t recv_tpes[CONFIG_IFACE_NUMBER][RTW_RLINK_MAX];
+	#endif
 	struct country_ie_slave_record cisr[CONFIG_IFACE_NUMBER][RTW_RLINK_MAX];
 
-	/* effected one, used when CISF_INTERSECT is not set */
-	struct country_ie_slave_record *effected_cisr;
-	struct country_ie_slave_record effected_cisr_cont; /*  valid when effected_cisr != NULL */
+	/* env BSS scan status */
+	systime cis_scan_last_complete_time; /* last ENV_BSS scan complete time */
+	struct cis_scan_stat_t cis_scan_stat; /* env BSS scan result statistics data */
+
+	#if CONFIG_IEEE80211_BAND_6GHZ
+	enum txpwr_lmt_6g_cate_t force_txpwr_lmt_6g_cate;
+
+	/* txpwr_lmt_6g_cate_map of links */
+	u8 txpwr_lmt_link_6g_cate_map_applied_num;
+	u8 txpwr_lmt_link_6g_cate_map;
+	#endif
+
+	#ifdef CONFIG_AP_MODE
+	_lock country_ie_lock[BAND_MAX];
+	u8 country_ie[BAND_MAX + 1][256]; /* last one is temporary buffer */
+	#endif
 #endif
 
 	struct rtw_chset chset;
@@ -1138,9 +1186,12 @@ struct rf_ctl_t {
 	u8 tpc_mode;
 	u16 tpc_manual_constraint; /* mB */
 
-	bool ch_sel_within_same_band;
+	u8 ch_sel_within_same_band; /* RTW_CHSEL_BAND_XXX */
+	u8 ch_sel_pref_band;
+	u8 ch_sel_pref_ch;
 
 	u8 adaptivity_en; /* runtime status, hook to phydm */
+	u8 edcca_mode_sel;
 	u8 edcca_mode_2g;
 #if CONFIG_IEEE80211_BAND_5GHZ
 	u8 edcca_mode_5g;
@@ -1152,28 +1203,39 @@ struct rf_ctl_t {
 	BAND_TYPE last_edcca_mode_op_band;
 #endif
 
+#ifdef CONFIG_ECSA
+#ifdef CONFIG_AP_MODE
+	u8 ap_csa_mode;
+	u8 ap_ecsa_op_class;
 	u8 ap_csa_ch;
 	u8 ap_csa_switch_cnt;
-	u8 ap_csa_ch_offset;
+	u8 ap_csa_band;
+	u8 ap_csa_bw;
+	u8 ap_csa_ch_offset; /* please refer to sec_ch_offset_ie */
 	u8 ap_csa_ch_width;
+	u8 ap_csa_ch_freq_seg0;
+	u8 ap_csa_ch_freq_seg1;
 	u8 ap_csa_en;
 	u8 ap_csa_wait_update_bcn; /* wait beacon update */
-#if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
+	u8 ap_csa_remove_ie;
+#ifdef CONFIG_CONCURRENT_MODE
 	u8 ap_csa_cnt_input; /* Input from proc, default value is DEFAULT_CSA_CNT */
+	struct wlan_network csa_candidate_network;
 #endif
-
-#if CONFIG_DFS
+#endif /* CONFIG_AP_MODE */
+	u8 csa_mode;
+	u8 ecsa_op_class;
 	u8 csa_ch;
 	u8 csa_switch_cnt;
-	u8 csa_ch_offset;
+	u8 csa_band;
+	u8 csa_bw; /* core layer bandwidth not channel width */
+	u8 csa_ch_offset; /* please refer to sec_ch_offset_ie */
 	u8 csa_ch_width;
 	u8 csa_ch_freq_seg0; /* Channel Center Frequency Segment 0 */
 	u8 csa_ch_freq_seg1; /* Channel Center Frequency Segment 1 */
-#ifdef CONFIG_ECSA
-	u8 ecsa_mode;
-	u8 ecsa_op_class;
-#endif
+#endif /* CONFIG_ECSA */
 
+#if CONFIG_DFS
 #if CONFIG_IEEE80211_BAND_5GHZ
 	bool radar_detect_by_others[HW_BAND_MAX];
 	/* 5G band is implicit */
@@ -1221,6 +1283,12 @@ struct wow_ctl_t {
 #define WOW_CAP_DIS_INBAND_SIGNAL BIT4
 #define WOW_CAP_MDNS BIT5
 
+#ifdef CONFIG_REGD_SRC_FROM_OS
+#define RFCTL_REGD_SRC_FROM_OS(rfctl) ((rfctl)->regd_src == REGD_SRC_OS)
+#else
+#define RFCTL_REGD_SRC_FROM_OS(rfctl) false
+#endif
+
 #define RFCTL_REG_WORLDWIDE(rfctl)	(IS_ALPHA2_WORLDWIDE(rfctl->alpha2))
 #define RFCTL_REG_ALPHA2_UNSPEC(rfctl)	(IS_ALPHA2_UNSPEC(rfctl->alpha2)) /* ex: only domain code is specified */
 #define RFCTL_REG_INTERSECTED(rfctl)	(IS_ALPHA2_INTERSECTED(rfctl->alpha2))
@@ -1243,6 +1311,20 @@ struct wow_ctl_t {
 #define RFCTL_REG_EN_11AX(rfctl) false
 #endif
 
+#ifdef CONFIG_80211BE_EHT
+#define RFCTL_REG_EN_11BE(rfctl) (((rfctl)->proto_en & CHPLAN_PROTO_EN_BE) ? true : false)
+#else
+#define RFCTL_REG_EN_11BE(rfctl) false
+#endif
+
+#if defined(CONFIG_80211D) && CONFIG_IEEE80211_BAND_6GHZ
+#define RFCTL_RECV_6G_REG_INFO(rfctl, iface_id, alink_id) ((rfctl)->recv_6g_reg_info[iface_id][alink_id])
+#define RFCTL_RECV_TPES(rfctl, iface_id, alink_id) (&(rfctl)->recv_tpes[iface_id][alink_id])
+#else
+#define RFCTL_RECV_6G_REG_INFO(rfctl, iface_id, alink_id) CIS_6G_REG_RSVD
+#define RFCTL_RECV_TPES(rfctl, iface_id, alink_id) NULL
+#endif
+
 #ifdef CONFIG_DFS_MASTER
 #define IS_CAC_STOPPED(rfctl) ((rfctl)->cac_end_time == RTW_CAC_STOPPED)
 #define IS_CH_WAITING(rfctl) (!IS_CAC_STOPPED(rfctl) && rtw_time_after((rfctl)->cac_end_time, rtw_get_current_time()))
@@ -1260,6 +1342,24 @@ struct wow_ctl_t {
 #else
 #define IS_DFS_SLAVE_WITH_RD(rfctl) 0
 #endif
+
+#ifdef CONFIG_ECSA
+#ifdef CONFIG_AP_MODE
+#define IS_ECSA_WAIT_UPT_BCN(rfctl) ((rfctl)->ap_csa_wait_update_bcn == CSA_WAIT_UPT_BCN)
+#define CHK_ECSA_STATE(adapter, state) check_ap_ecsa_state(adapter, state)
+#else
+#define IS_ECSA_WAIT_UPT_BCN(adapter) 0
+#define CHK_ECSA_STATE(adapter, state) 0
+#endif /* CONFIG_AP_MODE */
+
+#define IS_ECSA_RUNNING(adapter) rtw_mr_is_ecsa_running(adapter_to_rfctl(adapter))
+#define IS_ECSA_STOP_TX(rfctl) ((rfctl)->csa_mode == CSA_STOP_TX)
+#else
+#define IS_ECSA_RUNNING(adapter) 0
+#define IS_ECSA_STOP_TX(rfctl) 0
+#endif /* CONFIG_ECSA */
+
+#define DEV_IS_ECSA_RUNNING(dvobj, hwband) IS_ECSA_RUNNING(dvobj_get_primary_adapter(dvobj))
 
 #define HWBAND_FMT "HB%d"
 #define HWBAND_ARG(band_idx) (band_idx)
@@ -1338,6 +1438,24 @@ struct protsel {
 #define MAX_BULKOUT_NUM 7
 #define MAX_BULKIN_NUM 2
 
+#ifdef CONFIG_SELF_DIAG_INFO
+#define RX_STATS_MAX_NUM MAX_BULKIN_NUM
+#define TX_STATS_MAX_NUM MAX_BULKOUT_NUM
+
+struct trx_stats {
+	u32 rx_submit_cnt[RX_STATS_MAX_NUM];
+	u32 rx_submit_fail[RX_STATS_MAX_NUM];
+	u32 rx_complete_cnt[RX_STATS_MAX_NUM];
+	u32 rx_complete_fail[RX_STATS_MAX_NUM];
+	u32 tx_submit_cnt[TX_STATS_MAX_NUM];
+	u32 tx_submit_fail[TX_STATS_MAX_NUM];
+	u32 tx_complete_cnt[TX_STATS_MAX_NUM];
+	u32 tx_complete_fail[TX_STATS_MAX_NUM];
+	u32 last_rx_submit_cnt[RX_STATS_MAX_NUM];
+	u32 last_tx_submit_cnt[TX_STATS_MAX_NUM];
+};
+#endif
+
 struct dvobj_priv {
 	/*-------- below is common data --------*/
 	u8	chip_type;
@@ -1389,10 +1507,6 @@ struct dvobj_priv {
 	_adapter *padapters[CONFIG_IFACE_NUMBER];/*IFACE_ID_MAX*/
 	u8 iface_nums; /* total number of ifaces used runtime */
 	struct mi_state iface_state;
-
-#ifdef CONFIG_HAL_PREINIT
-	u8 hal_pre_inited;
-#endif
 
 #ifdef CONFIG_AP_MODE
 	#ifdef CONFIG_SUPPORT_MULTI_BCN
@@ -1508,6 +1622,9 @@ struct dvobj_priv {
 	u8	RtNumInPipes;
 	u8	RtNumOutPipes;
 	int	ep_num[MAX_ENDPOINT_NUM]; /* endpoint number */
+#ifdef CONFIG_SELF_DIAG_INFO
+	struct trx_stats trx_stats;
+#endif
 
 	int	RegUsbSS;
 
@@ -1612,7 +1729,20 @@ struct dvobj_priv {
 	/* WPAS maintain from android */
 #define RTW_WPAS_ANDROID	0x01
 	u8 wpas_type;
+
+#ifdef CONFIG_BCN_CNT
+	int bcn_cnt_trx_switch;
+#endif
+#ifdef CONFIG_SELF_DIAG_INFO
+	u8 bb_self_diag_en;
+#endif
 };
+
+#ifdef CONFIG_MCC_MODE
+#define DEV_MCC_CAPABLE(dvobj) ((dvobj)->mcc_objpriv.en_mcc)
+#else
+#define DEV_MCC_CAPABLE(dvobj) false
+#endif
 
 #define DEV_STA_NUM(_dvobj)			MSTATE_STA_NUM(&((_dvobj)->iface_state))
 #define DEV_STA_LD_NUM(_dvobj)		MSTATE_STA_LD_NUM(&((_dvobj)->iface_state))
@@ -1715,6 +1845,7 @@ static inline struct device *dvobj_to_dev(struct dvobj_priv *dvobj)
 
 _adapter *dvobj_get_port0_adapter(struct dvobj_priv *dvobj);
 _adapter *dvobj_get_unregisterd_adapter(struct dvobj_priv *dvobj);
+_adapter *dvobj_get_netif_up_adapter(struct dvobj_priv *dvobj);
 _adapter *dvobj_get_adapter_by_addr(struct dvobj_priv *dvobj, u8 *addr);
 #define dvobj_get_primary_adapter(dvobj)	((dvobj)->padapters[IFACE_ID0])
 
@@ -1775,6 +1906,18 @@ typedef struct loopbackdata {
 } LOOPBACKDATA, *PLOOPBACKDATA;
 #endif
 
+#ifdef CONFIG_BCN_CNT
+#define	RX_BCN_CNT 0
+#define	TX_BCN_CNT 1
+
+struct bcn_cnt_priv {
+	sysptime bcn_ts;
+	u64 bcn_tsf;
+	_lock bcn_lock;
+	u16 seq_num;
+};
+#endif
+
 #define ADAPTER_TX_BW_2G(adapter) BW_MODE_2G((adapter)->driver_tx_bw_mode)
 #define ADAPTER_TX_BW_5G(adapter) BW_MODE_5G((adapter)->driver_tx_bw_mode)
 
@@ -1783,10 +1926,20 @@ struct _ADAPTER_LINK {
 };
 
 #define ALINK_GET_HWBAND(alink) (HW_BAND_0)
+
 #define ALINK_GET_BAND(alink) (rtw_is_2g_ch((alink)->adapter->mlmeextpriv.cur_channel) ? BAND_ON_24G : BAND_ON_5G)
 #define ALINK_GET_CH(alink) ((alink)->adapter->mlmeextpriv.cur_channel)
 #define ALINK_GET_BW(alink) ((alink)->adapter->mlmeextpriv.cur_bwmode)
 #define ALINK_GET_OFFSET(alink) ((alink)->adapter->mlmeextpriv.cur_ch_offset)
+
+#define ALINK_GET_ORI_BW(alink) ((alink)->adapter->mlmepriv.ori_bw)
+
+#define ALINK_GET_EXT_NETWORK(alink) (&(alink)->adapter->mlmeextpriv.mlmext_info.network)
+
+static inline bool alink_is_on_hwband(struct _ADAPTER_LINK *alink, enum phl_band_idx hwband)
+{
+	return ALINK_GET_HWBAND(alink) == hwband;
+}
 
 struct _ADAPTER {
 	int	DriverState;/* for disable driver using module, use dongle to replace module. */
@@ -2078,6 +2231,12 @@ struct _ADAPTER {
 #ifdef RTW_SIMPLE_CONFIG
 	u8 rtw_simple_config;
 #endif
+
+#ifdef CONFIG_BCN_CNT
+	struct bcn_cnt_priv bcn_cntpriv;
+	u8 is_first_ap;
+	u8 is_first_ld_sta;
+#endif
 };
 
 #define adapter_to_dvobj(adapter) ((adapter)->dvobj)
@@ -2110,6 +2269,8 @@ struct _ADAPTER {
 #endif
 
 #define adapter_to_chset(adapter) (&adapter_to_rfctl((adapter))->chset)
+
+#define ADAPTER_GET_LINK_NUM(adapter) 1
 
 #define mlme_to_adapter(mlme) container_of((mlme), struct _ADAPTER, mlmepriv)
 #define tdls_info_to_adapter(tdls) container_of((tdls), struct _ADAPTER, tdlsinfo)

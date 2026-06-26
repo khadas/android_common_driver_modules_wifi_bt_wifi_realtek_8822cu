@@ -270,7 +270,8 @@ int rtw_bw_mode = 0x21;
 #endif
 int rtw_ampdu_enable = 1;/* for enable tx_ampdu , */ /* 0: disable, 0x1:enable */
 /* 0: disable, bit(0):enable 2.4g, bit(1):enable 5g, default is set to enable 2.4GHZ for IOT issue with bufflao's AP at 5GHZ */
-#if defined(CONFIG_RTL8822B) || defined(CONFIG_RTL8822C) || defined(CONFIG_RTL8822E)
+#if defined(CONFIG_RTL8822B) || defined(CONFIG_RTL8822C) || defined(CONFIG_RTL8822E) \
+	|| defined(CONFIG_RTL8723F)
 int rtw_rx_stbc = 3;
 #else
 int rtw_rx_stbc = 1;
@@ -292,7 +293,7 @@ int rtw_rx_ampdu_amsdu;/* 0: disabled, 1:enabled, 2:auto . There is an IOT issu 
 */
 int rtw_tx_ampdu_amsdu = 2;
 
-int rtw_quick_addba_req = 0;
+int rtw_quick_addba_req = 1;
 
 static uint rtw_rx_ampdu_sz_limit_1ss[4] = CONFIG_RTW_RX_AMPDU_SZ_LIMIT_1SS;
 static uint rtw_rx_ampdu_sz_limit_1ss_num = 0;
@@ -510,6 +511,8 @@ MODULE_PARM_DESC(ifname, "The default name to allocate for first interface");
 
 #ifdef CONFIG_PLATFORM_ANDROID
 	char *if2name = "p2p%d";
+#elif defined(CONFIG_IFACE2_NAME)
+char *if2name = CONFIG_IFACE2_NAME;
 #else /* CONFIG_PLATFORM_ANDROID */
 	char *if2name = "wlan%d";
 #endif /* CONFIG_PLATFORM_ANDROID */
@@ -1039,6 +1042,15 @@ uint rtw_max_unassoc_sta_cnt = 0;
 module_param(rtw_max_unassoc_sta_cnt, uint, 0644);
 #endif
 
+#ifdef CONFIG_BCN_CNT
+/*
+ * 0: station mode, 1: AP mode
+ */
+int rtw_bcn_cnt_trx_switch = 0;
+module_param(rtw_bcn_cnt_trx_switch, int, 0644);
+#endif
+int rtw_igi_offset = 0;
+module_param(rtw_igi_offset, int, 0644);
 #if CONFIG_TX_AC_LIFETIME
 static void rtw_regsty_load_tx_ac_lifetime(struct registry_priv *regsty)
 {
@@ -1186,6 +1198,11 @@ uint loadparam(_adapter *padapter)
 		 && (registry_par->channel <= 14))
 		registry_par->channel = 36;
 
+	registry_par->adaptivity_idle_probability = (u8)rtw_adaptivity_idle_probability;
+	if (registry_par->adaptivity_idle_probability) {
+		rtw_vrtl_carrier_sense = DISABLE_VCS;
+		rtw_vcs_type = NONE_VCS;
+	}
 	registry_par->vrtl_carrier_sense = (u8)rtw_vrtl_carrier_sense ;
 	registry_par->vcs_type = (u8)rtw_vcs_type;
 	registry_par->rts_thresh = (u16)rtw_rts_thresh;
@@ -1532,6 +1549,8 @@ uint loadparam(_adapter *padapter)
 	rtw_regsty_init_unassoc_sta_param(registry_par);
 #endif
 
+	registry_par->igi_offset = rtw_igi_offset;
+
 	rtw_load_registry(padapter);
 
 	return status;
@@ -1671,6 +1690,9 @@ static u16 rtw_select_queue(struct net_device *dev, struct sk_buff *skb
 
 	if (pmlmepriv->acm_mask != 0)
 		skb->priority = qos_acm(pmlmepriv->acm_mask, skb->priority);
+
+	if (skb->protocol == htons(0x888e))
+		return 4;
 
 	return rtw_1d_to_queue[skb->priority];
 }
@@ -2423,6 +2445,9 @@ u8 rtw_init_default_value(_adapter *padapter)
 	struct registry_priv *pregistrypriv = &padapter->registrypriv;
 	struct xmit_priv	*pxmitpriv = &padapter->xmitpriv;
 	struct security_priv *psecuritypriv = &padapter->securitypriv;
+#ifdef CONFIG_BCN_CNT
+	struct bcn_cnt_priv *bcn_cntpriv = &padapter->bcn_cntpriv;
+#endif
 
 	/* xmit_priv */
 	pxmitpriv->vcs_setting = pregistrypriv->vrtl_carrier_sense;
@@ -2452,6 +2477,15 @@ u8 rtw_init_default_value(_adapter *padapter)
 	psecuritypriv->ndisencryptstatus = Ndis802_11WEPDisabled;
 	psecuritypriv->dot118021x_bmc_cam_id = INVALID_SEC_MAC_CAM_ID;
 
+	/*bcn_cnt_priv */
+#ifdef CONFIG_BCN_CNT
+	bcn_cntpriv->bcn_ts = 0;
+	bcn_cntpriv->bcn_tsf = 0;
+	_rtw_spinlock_init(&bcn_cntpriv->bcn_lock);
+
+	padapter->is_first_ap = 0;
+	padapter->is_first_ld_sta = 0;
+#endif
 
 	/* pwrctrl_priv */
 
@@ -2499,10 +2533,18 @@ u8 rtw_init_default_value(_adapter *padapter)
 	padapter->driver_rx_ampdu_spacing = 0xFF;
 	padapter->fix_rx_ampdu_accept = RX_AMPDU_ACCEPT_INVALID;
 	padapter->fix_rx_ampdu_size = RX_AMPDU_SIZE_INVALID;
+
+	if (pregistrypriv->adaptivity_idle_probability == 1) {
+#ifdef CONFIG_TX_AMSDU
+		padapter->tx_amsdu = 0;
+		padapter->tx_amsdu_rate = 0;
+#endif
+	} else {
 #ifdef CONFIG_TX_AMSDU
 	padapter->tx_amsdu = 2;
 	padapter->tx_amsdu_rate = 400;
 #endif
+	}
 	padapter->driver_tx_max_agg_num = 0xFF;
 #ifdef DBG_RX_COUNTER_DUMP
 	padapter->dump_rx_cnt_mode = 0;
@@ -3002,8 +3044,7 @@ u8 rtw_init_drv_sw(_adapter *padapter)
 	rtw_hal_dm_init(padapter);
 
 	if (is_primary_adapter(padapter)) {
-		rtw_edcca_mode_update(adapter_to_dvobj(padapter), true);
-		rtw_rfctl_chset_apply_regulatory(adapter_to_dvobj(padapter), true);
+		rtw_rfctl_apply_init_chplan(adapter_to_rfctl(padapter), true);
 		op_class_pref_apply_regulatory(adapter_to_rfctl(padapter), REG_CHANGE);
 		init_channel_list(padapter);
 	}
@@ -3313,6 +3354,11 @@ int netdev_vir_if_open(struct net_device *pnetdev)
 	ret = _netdev_vir_if_open(pnetdev);
 	_exit_critical_mutex(&(adapter_to_dvobj(padapter)->hw_init_mutex), NULL);
 
+#ifdef CONFIG_80211D
+	if (ret == 0)
+		rtw_cis_scan_idle_check(adapter_to_rfctl(padapter));
+#endif
+
 #ifdef CONFIG_AUTO_AP_MODE
 	/* if(padapter->iface_id == 2) */
 	/*	rtw_start_auto_ap(padapter); */
@@ -3337,6 +3383,8 @@ static int netdev_vir_if_close(struct net_device *pnetdev)
 	if (!rtw_p2p_chk_role(&padapter->wdinfo, P2P_ROLE_DISABLE))
 		rtw_p2p_enable(padapter, P2P_ROLE_DISABLE);
 #endif
+
+	rtw_join_abort_timeout(padapter, 300);
 
 #ifdef CONFIG_IOCTL_CFG80211
 	rtw_scan_abort(padapter);
@@ -4153,6 +4201,10 @@ int netdev_open(struct net_device *pnetdev)
 #endif
 	_exit_critical_mutex(&(adapter_to_dvobj(padapter)->hw_init_mutex), NULL);
 
+#ifdef CONFIG_80211D
+	if (ret == 0)
+		rtw_cis_scan_idle_check(adapter_to_rfctl(padapter));
+#endif
 
 #ifdef CONFIG_AUTO_AP_MODE
 	if (padapter->iface_id == IFACE_ID2)
@@ -4390,6 +4442,8 @@ static int netdev_close(struct net_device *pnetdev)
 	_adapter *padapter = (_adapter *)rtw_netdev_priv(pnetdev);
 	struct pwrctrl_priv *pwrctl = adapter_to_pwrctl(padapter);
 	struct mlme_priv	*pmlmepriv = &padapter->mlmepriv;
+	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
+	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
 #ifdef CONFIG_BT_COEXIST_SOCKET_TRX
 	HAL_DATA_TYPE		*pHalData = GET_HAL_DATA(padapter);
 #endif /* CONFIG_BT_COEXIST_SOCKET_TRX */
@@ -4419,6 +4473,8 @@ static int netdev_close(struct net_device *pnetdev)
 		if (pnetdev)
 			rtw_netif_stop_queue(pnetdev);
 
+		rtw_join_abort_timeout(padapter, 300);
+
 #ifndef CONFIG_RTW_ANDROID
 		/* s2. */
 		LeaveAllPowerSaveMode(padapter);
@@ -4429,6 +4485,10 @@ static int netdev_close(struct net_device *pnetdev)
 		rtw_free_assoc_resources_cmd(padapter, _TRUE, RTW_CMDF_WAIT_ACK);
 		/* s2-4. */
 		rtw_free_network_queue(padapter, _TRUE);
+
+		pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+		pmlmeinfo->disconnect_code = DISCONNECTION_BY_SYSTEM_DUE_TO_NET_DEVICE_DOWN;
+		pmlmeinfo->wifi_reason_code = WLAN_REASON_DEAUTH_LEAVING;
 #endif
 	}
 
@@ -4558,7 +4618,9 @@ static int route_dump(u32 *gw_addr , int *gw_index)
 	struct msghdr msg;
 	struct iovec iov;
 	struct sockaddr_nl nladdr;
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 	mm_segment_t oldfs;
+#endif
 	char *pg;
 	int size = 0;
 
@@ -4597,14 +4659,18 @@ static int route_dump(u32 *gw_addr , int *gw_index)
 	msg.msg_controllen = 0;
 	msg.msg_flags = MSG_DONTWAIT;
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 	oldfs = get_fs();
 	set_fs(KERNEL_DS);
+#endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 1, 0))
 	err = sock_sendmsg(sock, &msg);
 #else
 	err = sock_sendmsg(sock, &msg, sizeof(req));
 #endif
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 	set_fs(oldfs);
+#endif
 
 	if (err < 0)
 		goto out_sock;
@@ -4629,14 +4695,19 @@ restart:
 		iov_iter_init(&msg.msg_iter, READ, &iov, 1, PAGE_SIZE);
 #endif
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 		oldfs = get_fs();
 		set_fs(KERNEL_DS);
+#endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0))
 		err = sock_recvmsg(sock, &msg, MSG_DONTWAIT);
 #else
 		err = sock_recvmsg(sock, &msg, PAGE_SIZE, MSG_DONTWAIT);
 #endif
+
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 		set_fs(oldfs);
+#endif
 
 		if (err < 0)
 			goto out_sock_pg;
@@ -4707,14 +4778,18 @@ done:
 		msg.msg_controllen = 0;
 		msg.msg_flags = MSG_DONTWAIT;
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 		oldfs = get_fs();
 		set_fs(KERNEL_DS);
+#endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 1, 0))
 		err = sock_sendmsg(sock, &msg);
 #else
 		err = sock_sendmsg(sock, &msg, sizeof(req));
 #endif
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 		set_fs(oldfs);
+#endif
 
 		if (err > 0)
 			goto restart;
@@ -4812,6 +4887,9 @@ void rtw_dev_unload(PADAPTER padapter)
 #ifdef CONFIG_WAKE_ON_BT
 	u8	disable = 0;
 #endif
+#ifdef CONFIG_BCN_CNT
+	rtw_hal_switch_gpio_wl_ctrl(padapter, BCN_CNT_GPIO_IDX, _FALSE);
+#endif
 
 	if (padapter->bup == _TRUE) {
 		RTW_INFO("==> "FUNC_ADPT_FMT"\n", FUNC_ADPT_ARG(padapter));
@@ -4871,10 +4949,6 @@ void rtw_dev_unload(PADAPTER padapter)
 
 		RTW_INFO("<== "FUNC_ADPT_FMT"\n", FUNC_ADPT_ARG(padapter));
 	} else {
-#ifdef CONFIG_HAL_PREINIT
-		if (rtw_get_hal_pre_inited(padapter) == _TRUE)
-			rtw_hal_deinit(padapter);
-#endif
 		RTW_INFO("%s: bup==_FALSE\n", __FUNCTION__);
 	}
 	rtw_cancel_all_timer(padapter);
@@ -4883,6 +4957,8 @@ void rtw_dev_unload(PADAPTER padapter)
 int rtw_suspend_free_assoc_resource(_adapter *padapter)
 {
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
+	struct mlme_ext_priv *pmlmeext = &padapter->mlmeextpriv;
+	struct mlme_ext_info *pmlmeinfo = &(pmlmeext->mlmext_info);
 #ifdef CONFIG_P2P
 	struct wifidirect_info	*pwdinfo = &padapter->wdinfo;
 #endif /* CONFIG_P2P */
@@ -4912,7 +4988,10 @@ int rtw_suspend_free_assoc_resource(_adapter *padapter)
 	if (check_fwstate(pmlmepriv, WIFI_STATION_STATE) && check_fwstate(pmlmepriv, WIFI_ASOC_STATE)) {
 		rtw_disassoc_cmd(padapter, 0, RTW_CMDF_DIRECTLY);
 		/* s2-2.  indicate disconnect to os */
-		rtw_indicate_disconnect(padapter, 0, _FALSE);
+		rtw_indicate_disconnect(padapter, 3, _TRUE);
+		pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+		pmlmeinfo->disconnect_code = DISCONNECTION_BY_SYSTEM_DUE_TO_SYSTEM_IN_SUSPEND;
+		pmlmeinfo->wifi_reason_code = WLAN_REASON_DEAUTH_LEAVING;
 	}
 #ifdef CONFIG_AP_MODE
 	else if (MLME_IS_AP(padapter) || MLME_IS_MESH(padapter))
@@ -4934,6 +5013,10 @@ int rtw_suspend_free_assoc_resource(_adapter *padapter)
 	if (check_fwstate(pmlmepriv, WIFI_UNDER_LINKING) == _TRUE) {
 		RTW_PRINT("%s: fw_under_linking\n", __FUNCTION__);
 		rtw_indicate_disconnect(padapter, 0, _FALSE);
+
+		pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+		pmlmeinfo->disconnect_code = DISCONNECTION_BY_SYSTEM_DUE_TO_SYSTEM_IN_SUSPEND;
+		pmlmeinfo->wifi_reason_code = WLAN_REASON_DEAUTH_LEAVING;
 	}
 
 	RTW_INFO("<== "FUNC_ADPT_FMT" exit....\n", FUNC_ADPT_ARG(padapter));
@@ -5348,7 +5431,6 @@ int rtw_resume_process_wow(_adapter *padapter)
 	struct mlme_ext_info	*pmlmeinfo = &(pmlmeext->mlmext_info);
 	struct pwrctrl_priv *pwrpriv = adapter_to_pwrctl(padapter);
 	struct dvobj_priv *psdpriv = padapter->dvobj;
-	struct debug_priv *pdbgpriv = &psdpriv->drv_dbg;
 	struct wowlan_ioctl_param poidparam;
 	struct sta_info	*psta = NULL;
 	struct registry_priv  *registry_par = &padapter->registrypriv;
@@ -5356,14 +5438,6 @@ int rtw_resume_process_wow(_adapter *padapter)
 	u8 en = _FALSE;
 
 	RTW_INFO("==> "FUNC_ADPT_FMT" entry....\n", FUNC_ADPT_ARG(padapter));
-
-	if (padapter) {
-		pwrpriv = adapter_to_pwrctl(padapter);
-	} else {
-		pdbgpriv->dbg_resume_error_cnt++;
-		ret = -1;
-		goto exit;
-	}
 
 	if (RTW_CANNOT_RUN(padapter)) {
 		RTW_INFO("%s pdapter %p bDriverStopped %s bSurpriseRemoved %s\n"
@@ -5475,21 +5549,34 @@ int rtw_resume_process_wow(_adapter *padapter)
 		rtw_signal_process(padapter->pid[1], SIGUSR2);
 	}
 
-	if (rtw_chk_roam_flags(padapter, RTW_ROAM_ON_RESUME)) {
-		if (pwrpriv->wowlan_is_disconnect_reason) {
+	if (pwrpriv->wowlan_is_disconnect_reason) {
 
-			RTW_INFO("%s: disconnect reason: %02x\n", __func__,
-				 pwrpriv->wowlan_wake_reason);
-			rtw_indicate_disconnect(padapter, 0, _FALSE);
+		RTW_INFO("%s: disconnect reason: %02x\n", __func__,
+			 pwrpriv->wowlan_wake_reason);
+		rtw_indicate_disconnect(padapter, 0, _FALSE);
 
-			rtw_sta_media_status_rpt(padapter,
+		pmlmeinfo->disconnect_occurred_time = rtw_systime_to_ms(rtw_get_current_time());
+		if (pwrpriv->wowlan_wake_reason == FW_DECISION_DISCONNECT ||
+		    pwrpriv->wowlan_wake_reason == NO_WAKE_FW_DECISION_DISCONNECT)
+			pmlmeinfo->disconnect_code = DISCONNECTION_BY_FW_DUE_TO_FW_DECISION_IN_WOW_RESUME;
+		else if (pwrpriv->wowlan_wake_reason == RX_DISASSOC ||
+			 pwrpriv->wowlan_wake_reason == NO_WAKE_RX_DISASSOC)
+			pmlmeinfo->disconnect_code = DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DISASSOC_IN_WOW_RESUME;
+		else if (pwrpriv->wowlan_wake_reason == RX_DEAUTH ||
+			 pwrpriv->wowlan_wake_reason == NO_WAKE_RX_DEAUTH)
+			pmlmeinfo->disconnect_code = DISCONNECTION_BY_AP_DUE_TO_RECEIVE_DEAUTH_IN_WOW_RESUME;
+
+		pmlmeinfo->wifi_reason_code = WLAN_REASON_UNSPECIFIED;
+
+		rtw_sta_media_status_rpt(padapter,
 					 rtw_get_stainfo(&padapter->stapriv,
 					 get_bssid(&padapter->mlmepriv)), 0);
 
-			rtw_free_assoc_resources(padapter, _TRUE);
-			pmlmeinfo->state = WIFI_FW_NULL_STATE;
+		rtw_free_assoc_resources(padapter, _TRUE);
+		pmlmeinfo->state = WIFI_FW_NULL_STATE;
 
-		} else {
+	} else {
+		if (rtw_chk_roam_flags(padapter, RTW_ROAM_ON_RESUME)) {
 			RTW_INFO("%s: do roaming\n", __func__);
 			rtw_roaming(padapter, NULL, BAND_MAX, 0);
 		}

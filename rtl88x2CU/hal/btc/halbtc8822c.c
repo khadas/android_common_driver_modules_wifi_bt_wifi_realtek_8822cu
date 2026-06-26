@@ -174,14 +174,30 @@ static const struct btc_rf_para rf_para_tx_8822c[] = {
 				{15, 5, TRUE, 4},
 				{7, 8, TRUE, 4},
 				{6, 10, TRUE, 4},
-				{16, 4, TRUE, 4}, /* 18 for A2DP+RCU SDR */
+				{7, 8, TRUE, 4}, /* 18 for PAN/OPP SDR */
+				{6, 10, TRUE, 4},
+				{5, 14, TRUE, 4},
+				{5, 14, TRUE, 4},
+				{7, 8, TRUE, 4}, /* 22 for PAN/OPP OFC */
+				{6, 10, TRUE, 4},
+				{5, 14, TRUE, 4},
+				{5, 14, TRUE, 4},
+				{16, 4, TRUE, 4}, /* 26 for A2DP+RCU SDR */
 				{15, 5, TRUE, 4},
 				{7, 8, TRUE, 4},
 				{6, 10, TRUE, 4},
-				{16, 4, TRUE, 4}, /* 22 for A2DP+RCU OFC */
+				{16, 4, TRUE, 4}, /* 30 for A2DP+RCU OFC */
 				{15, 5, TRUE, 4},
 				{7, 8, TRUE, 4},
-				{6, 10, TRUE, 4} };
+				{6, 10, TRUE, 4},
+				{7, 8, TRUE, 4}, /* 34 for A2DP+PAN/OPP SDR */
+				{6, 10, TRUE, 4},
+				{5, 14, TRUE, 4},
+				{5, 14, TRUE, 4},
+				{7, 8, TRUE, 4}, /* 38 for A2DP+PAN/OPP OFC */
+				{6, 10, TRUE, 4},
+				{5, 14, TRUE, 4},
+				{5, 14, TRUE, 4} };
 
 static const struct btc_rf_para rf_para_rx_8822c[] = {
 				{0, 0, FALSE, 7},  /* for normal */
@@ -202,21 +218,37 @@ static const struct btc_rf_para rf_para_rx_8822c[] = {
 				{15, 5, TRUE, 5},
 				{7, 8, TRUE, 5},
 				{6, 10, TRUE, 5},
-				{16, 4, TRUE, 5}, /* 18 for A2DP+RCU SDR */
+				{6, 9, TRUE, 5}, /* 18 for PAN/OPP SDR */
+				{4, 11, TRUE, 5},
+				{5, 14, TRUE, 5},
+				{5, 14, TRUE, 5},
+				{6, 9, TRUE, 5}, /* 22 for PAN/OPP OFC */
+				{4, 11, TRUE, 5},
+				{5, 14, TRUE, 5},
+				{5, 14, TRUE, 5},
+				{16, 4, TRUE, 5}, /* 26 for A2DP+RCU SDR */
 				{15, 5, TRUE, 5},
 				{7, 8, TRUE, 5},
 				{6, 10, TRUE, 5},
-				{16, 4, TRUE, 5}, /* 22 for A2DP+RCU OFC */
+				{16, 4, TRUE, 5}, /* 30 for A2DP+RCU OFC */
 				{15, 5, TRUE, 5},
 				{7, 8, TRUE, 5},
-				{6, 10, TRUE, 5} };
+				{6, 10, TRUE, 5},
+				{6, 9, TRUE, 5}, /* 34 for A2DP+PAN/OPP SDR */
+				{4, 11, TRUE, 5},
+				{5, 14, TRUE, 5},
+				{5, 14, TRUE, 5},
+				{6, 9, TRUE, 5}, /* 38 for A2DP+PAN/OPP OFC */
+				{4, 11, TRUE, 5},
+				{5, 14, TRUE, 5},
+				{5, 14, TRUE, 5} };
 
 const struct btc_5g_afh_map afh_5g_8822c[] = { {0, 0, 0} };
 
 const struct btc_chip_para btc_chip_para_8822c = {
 	"8822c",				/*.chip_name */
-	20221118,				/*.para_ver_date */
-	0x30,					/*.para_ver */
+	20241204,				/*.para_ver_date */
+	0x32,					/*.para_ver */
 	0x20,					/* bt_desired_ver */
 	0x7001c,				/* wl_desired_ver */
 	TRUE,					/* scbd_support */
@@ -498,6 +530,28 @@ void halbtc8822c_cfg_wl_tx_power(struct btc_coexist *btc)
 	btc->btc_reduce_wl_tx_power(btc, coex_dm->cur_wl_pwr_lvl);
 }
 
+void halbtc8822c_set_wl_lna2(struct btc_coexist *btc, u8 level)
+{
+	struct btc_coex_dm *coex_dm = &btc->coex_dm;
+
+	switch (level) {
+	case 0:
+		/* BB set gain table according to BT idle */
+		btc->btc_phydm_set_agc_table(btc, FALSE, 0);
+		break;
+	case 1:
+		/* LNA5->idx 7, LNA4->idx 8, LNA3->idx 9*/
+		if (BTC_RSSI_HIGH(coex_dm->wl_rssi_state[1])) {
+			/* BB set low gain table according to wifi RSSI */
+			btc->btc_phydm_set_agc_table(btc, TRUE, 9);
+		} else {
+			/* BB set high gain table according to wifi RSSI */
+			btc->btc_phydm_set_agc_table(btc, TRUE, 7);
+		}
+		break;
+	}
+}
+
 void halbtc8822c_cfg_wl_rx_gain(struct btc_coexist *btc)
 {
 	struct btc_coex_dm *coex_dm = &btc->coex_dm;
@@ -587,6 +641,9 @@ void halbtc8822c_cfg_wl_rx_gain(struct btc_coexist *btc)
 #endif
 
 	}
+	/* Only Dedicated ant needs to adjust BB AGC table*/
+	if (btc->board_info.btdm_ant_num == 2)
+		halbtc8822c_set_wl_lna2(btc, coex_dm->lna2_level);
 }
 
 void halbtc8822c_cfg_wlan_act_ips(struct btc_coexist *btc)

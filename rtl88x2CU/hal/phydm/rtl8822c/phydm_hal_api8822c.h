@@ -26,8 +26,8 @@
 #define __INC_PHYDM_API_H_8822C__
 
 #if (RTL8822C_SUPPORT)
-/*2023.11.22: Fix RCK corner issue for SRRC*/
-#define PHY_CONFIG_VERSION_8822C "1.9.1"
+/*2024.09.19: Add BTC set agc table idx api*/
+#define PHY_CONFIG_VERSION_8822C "1.9.2"
 /*#define CONFIG_TXAGC_DEBUG_8822C*/
 
 #define INVALID_RF_DATA 0xffffffff
@@ -44,7 +44,10 @@ enum agc_tab_sel_8822c {
 	OFDM_5G_HIGH_BAND_8822C		= 3,
 	CCK_BW40_8822C			= 4,
 	CCK_BW20_8822C			= 5,
-	OFDM_2G_BW20_8822C		= 6
+	OFDM_2G_BW20_8822C		= 6,
+	OFDM_2G_ISO_LNA5_BTC_8822C	= 7,
+	OFDM_2G_ISO_LNA4_BTC_8822C	= 8,
+	OFDM_2G_ISO_LNA3_BTC_8822C	= 9
 };
 
 struct txagc_table_8822c {
@@ -110,6 +113,8 @@ boolean config_phydm_trx_mode_8822c(struct dm_struct *dm,
 				    enum bb_path tx_path_en,
 				    enum bb_path rx_path,
 				    enum bb_path tx_path_sel_1ss);
+
+void phydm_set_agc_table_8822c(struct dm_struct *dm, boolean bt_is_linked, u8 iso_table_idx);
 
 boolean config_phydm_switch_band_8822c(struct dm_struct *dm, u8 central_ch);
 

@@ -69,6 +69,10 @@ enum h2c_cmd {
 #ifdef CONFIG_FW_MULTI_PORT_SUPPORT
 	H2C_DEFAULT_PORT_ID = 0x2C,
 #endif
+#ifdef CONFIG_BCN_CNT
+	H2C_RX_BCN_CNT = 0x2E,
+	H2C_TX_BCN_CNT = 0x2F,
+#endif
 	/* Dynamic Mechanism Class: 010 */
 	H2C_MACID_CFG = 0x40,
 	H2C_TXBF = 0x41,
@@ -232,6 +236,10 @@ enum h2c_cmd {
 #define	H2C_WAROFLD_RSVDPAGE1_LEN	6
 #endif /* CONFIG_WAR_OFFLOAD */
 
+
+#ifdef CONFIG_BCN_CNT
+#define H2C_BCN_CNT_LEN 4
+#endif
 
 #define eq_mac_addr(a, b)						(((a)[0] == (b)[0] && (a)[1] == (b)[1] && (a)[2] == (b)[2] && (a)[3] == (b)[3] && (a)[4] == (b)[4] && (a)[5] == (b)[5]) ? 1 : 0)
 #define cp_mac_addr(des, src)					((des)[0] = (src)[0], (des)[1] = (src)[1], (des)[2] = (src)[2], (des)[3] = (src)[3], (des)[4] = (src)[4], (des)[5] = (src)[5])
@@ -800,6 +808,32 @@ s32 rtw_hal_h2c_tx_pause_ctrl(_adapter *adapter, u8 val);
 		ops, v1, v2)
 #else
 #define RSVD_PAGE_CFG(ops, v1, v2) do {} while (0)
+#endif
+
+#ifdef CONFIG_BCN_CNT
+/* 0x2E */
+#define SET_H2CCMD_RX_BCN_CNT_EN(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 0, 1, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_ACTIVE(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 1, 1, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_INPUT_EN(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 2, 1, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_INPUT_LOW(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 3, 1, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_PORTID(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 5, 3, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_GPIO_NUM(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+1, 0, 7, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_PULSE_CNT(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+2, 0, 7, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_PULSE_EN(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+2, 7, 1, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_GPIO_DURATION(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+3, 0, 7, __Value)
+#define SET_H2CCMD_RX_BCN_CNT_GPIO_DURATION_UNIT(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+3, 7, 1, __Value)
+
+/* 0x2F */
+#define SET_H2CCMD_TX_BCN_CNT_EN(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 0, 1, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_ACTIVE(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 1, 1, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_INPUT_EN(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 2, 1, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_INPUT_LOW(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 3, 1, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_MBSSID(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd, 5, 3, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_GPIO_NUM(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+1, 0, 7, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_PULSE_CNT(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+2, 0, 7, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_PULSE_EN(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+2, 7, 1, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_GPIO_DURATION(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+3, 0, 7, __Value)
+#define SET_H2CCMD_TX_BCN_CNT_GPIO_DURATION_UNIT(__pH2CCmd, __Value) SET_BITS_TO_LE_1BYTE(__pH2CCmd+3, 7, 1, __Value)
 #endif
 
 /* ---------------------------------------------------------------------------------------------------------

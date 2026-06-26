@@ -245,10 +245,12 @@ void rtw_wnm_roam_scan_hdl(void *ctx)
 {
 	_adapter *padapter = (_adapter *)ctx;
 	struct mlme_priv *pmlmepriv = &(padapter->mlmepriv);
+	struct roam_nb_info *pnb = &(padapter->mlmepriv.nb_info);
 
 	if (rtw_is_scan_deny(padapter)) {
-		RTW_WNM_INFO("%s: roam scan would abort by scan_deny!\n",
-				__func__);
+		RTW_WNM_INFO("%s: scan_deny! postpone roam\n", __func__);
+		_set_timer(&pnb->roam_scan_timer, 500);
+		return;
 	}
 
 #ifdef CONFIG_RTW_80211R
@@ -259,7 +261,7 @@ void rtw_wnm_roam_scan_hdl(void *ctx)
 		RTW_WNM_INFO("%s : enable roaming\n", __func__);
 	}
 
-	rtw_drv_scan_by_self(padapter, RTW_AUTO_SCAN_REASON_ROAM);
+	rtw_drv_scan_by_self(padapter, RTW_AUTO_SCAN_REASON_ROAM, false);
 #endif
 }
 
@@ -316,11 +318,9 @@ u8 rtw_wnm_try_btm_roam_imnt(_adapter *padapter)
 		_cancel_timer_ex(&pnb->disassoc_chk_timer);
 		pnb->disassoc_waiting = _FALSE;
 		rtw_wnm_roam_scan_hdl((void *)padapter);
-	} else if (!pnb->disassoc_waiting) {
+	} else
 		RTW_WNM_INFO("%s : waiting for btm roaming start/finish\n",
 				__func__);
-	} else
-		reason = 1;
 
 	return reason;
 }
@@ -812,7 +812,7 @@ void rtw_wnm_update_reassoc_req_ie(_adapter *padapter)
 		_rtw_memcpy(pdup, pmlmepriv->assoc_req, offset);
 		_rtw_memcpy(pdup + offset,
 				pmlmepriv->assoc_req + offset + ETH_ALEN,
-				pmlmepriv->assoc_req_len - offset);
+				pmlmepriv->assoc_req_len - offset - ETH_ALEN);
 		rtw_buf_update(&pmlmepriv->assoc_req,
 			&pmlmepriv->assoc_req_len, pdup, dup_len);
 		rtw_mfree(pdup, dup_len);
@@ -879,7 +879,6 @@ u8 rtw_roam_nb_scan_list_set(
 	if (!pparm)
 		return ret;
 
-	rtw_init_sitesurvey_parm(padapter, pparm);
 	if (rtw_roam_busy_scan(padapter, pnb)) {
 		pparm->ch_num = 1;
 		pparm->ch[pmlmepriv->ch_cnt].hw_value =
@@ -903,7 +902,6 @@ u8 rtw_roam_nb_scan_list_set(
 		RTW_MAX_NB_RPT_NUM : pnb->nb_rpt_ch_list_num;
 	for (i=0; i<pparm->ch_num; i++) {
 		pparm->ch[i].hw_value = pnb->nb_rpt_ch_list[i].hw_value;
-		pparm->ch[i].flags = RTW_IEEE80211_CHAN_PASSIVE_SCAN;
 	}
 
 	pmlmepriv->nb_info.nb_rpt_valid = _FALSE;

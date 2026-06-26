@@ -484,6 +484,7 @@ enum btc_wl2bt_scoreboard {
 	BTC_SCBD_FIX2M		= BIT(10),
 	BTC_SCBD_BT_HILNA	= BIT(13),
 	BTC_SCBD_MAILBOX_DBG	= BIT(14),
+	BTC_SCBD_WLS1		= BIT(15),
 	BTC_SCBD_ALL		= 0xffff,
 	BTC_SCBD_ALL_32BIT	= 0xffffffff
 };
@@ -858,6 +859,7 @@ struct btc_coex_sta {
 	boolean wl_leak_ap; /* !is_no_wl_5ms_extend  */
 	boolean wl_blacklist_ap;
 	boolean wl_rfk;
+	boolean wl_media_status_type;
 
 	u8	coex_table_type;
 	u8 	coex_run_reason;
@@ -939,6 +941,8 @@ struct btc_coex_sta {
 	u32	wl_arfb2;
 	u32	wl_traffic_dir;
 	u32	wl_bw;
+	u32	wl_rx_tp;
+	u32	wl_tx_tp;
 	u32	cnt_bt_info_c2h[BTC_BTINFO_SRC_MAX];
 	u32	cnt_bt_le_audio_info_c2h[BTC_BT_LE_AUDIO_INFO_SRC_MAX];
 	u32	cnt_bt[BTC_CNT_BT_MAX];
@@ -1716,7 +1720,8 @@ typedef VOID
 typedef VOID
 (*BTC_PHYDM_SET_AGC_TBL)(
 	IN		PVOID	pDM_Odm,
-	IN		BOOLEAN bt_is_linked
+	IN		BOOLEAN bt_is_linked,
+	IN		u1Byte agc_index
 	);
 
 typedef u1Byte
@@ -2114,6 +2119,12 @@ EXhalbtcoutsrc_rx_rate_change_notify(
 	IN	PBTC_COEXIST	pBtCoexist,
 	IN 	BOOLEAN			is_data_frame,
 	IN	u1Byte			btc_rate_id
+	);
+VOID
+EXhalbtcoutsrc_thtp_notify(
+	IN 	PBTC_COEXIST		pBtCoexist,
+	IN 	u4Byte			rx_tp,
+	IN 	u4Byte			tx_tp
 	);
 VOID
 EXhalbtcoutsrc_StackOperationNotify(

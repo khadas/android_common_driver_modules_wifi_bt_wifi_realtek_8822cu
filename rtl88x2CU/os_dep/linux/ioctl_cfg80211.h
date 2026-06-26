@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- * Copyright(c) 2007 - 2017 Realtek Corporation.
+ * Copyright(c) 2007 - 2025 Realtek Corporation.
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of version 2 of the GNU General Public License as
@@ -165,6 +165,7 @@ struct rtw_wdev_priv {
 	_lock scan_req_lock;
 
 	struct cfg80211_connect_params *connect_req;
+	struct cfg80211_bss *bss;
 	_lock connect_req_lock;
 
 	struct net_device *pmon_ndev;/* for monitor interface */
@@ -237,11 +238,33 @@ bool rtw_cfg80211_is_connect_requested(_adapter *adapter);
 #define rtw_wdev_set_not_indic_disco(rtw_wdev_data, val) do {} while (0)
 #endif
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 1, 0)
+#define rtw_get_bss(wiphy, ch, bssid, ssid, ssid_len, infra_mode, privacy) \
+		cfg80211_get_bss(wiphy, ch, bssid, ssid, ssid_len, \
+				 infra_mode == Ndis802_11Infrastructure ? IEEE80211_BSS_TYPE_ESS : IEEE80211_BSS_TYPE_IBSS, \
+				 IEEE80211_PRIVACY(privacy))
+#else
+#define rtw_get_bss(wiphy, ch, bssid, ssid, ssid_len, infra_mode, privacy) \
+		cfg80211_get_bss(wiphy, ch, bssid, ssid, ssid_len, \
+				 infra_mode == Ndis802_11Infrastructure ? WLAN_CAPABILITY_ESS : WLAN_CAPABILITY_IBSS, \
+				 infra_mode == Ndis802_11Infrastructure ? WLAN_CAPABILITY_ESS : WLAN_CAPABILITY_IBSS)
+#endif
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 9, 0)
+#define rtw_put_bss(wiphy, bss)	cfg80211_put_bss(wiphy, bss)
+#else
+#define rtw_put_bss(wiphy, bss)	cfg80211_put_bss(bss)
+#endif
+
 #define rtw_wdev_free_connect_req(rtw_wdev_data) \
 	do { \
 		if ((rtw_wdev_data)->connect_req) { \
 			rtw_mfree((u8 *)(rtw_wdev_data)->connect_req, sizeof(*(rtw_wdev_data)->connect_req)); \
 			(rtw_wdev_data)->connect_req = NULL; \
+		} \
+		if ((rtw_wdev_data)->bss) { \
+			rtw_put_bss((rtw_wdev_data)->rtw_wdev->wiphy, (rtw_wdev_data)->bss); \
+			(rtw_wdev_data)->bss = NULL; \
 		} \
 	} while (0)
 
@@ -339,7 +362,6 @@ void rtw_cfg80211_indicate_scan_done(_adapter *adapter, bool aborted);
 u32 rtw_cfg80211_wait_scan_req_empty(_adapter *adapter, u32 timeout_ms);
 
 #ifdef CONFIG_CONCURRENT_MODE
-u8 rtw_cfg80211_scan_via_buddy(_adapter *padapter, struct cfg80211_scan_request *request);
 void rtw_cfg80211_indicate_scan_done_for_buddy(_adapter *padapter, bool bscan_aborted);
 #endif
 
@@ -349,6 +371,7 @@ void rtw_cfg80211_indicate_sta_disassoc(_adapter *padapter, const u8 *da, unsign
 int rtw_cfg80211_set_mgnt_wpsp2pie(struct net_device *net, char *buf, int len, int type);
 #endif /* CONFIG_AP_MODE */
 
+_adapter *rtw_cfg80211_get_iface_is_roch(_adapter *adapter);
 void rtw_cfg80211_set_is_roch(_adapter *adapter, bool val);
 bool rtw_cfg80211_get_is_roch(_adapter *adapter);
 bool rtw_cfg80211_is_ro_ch_once(_adapter *adapter);
@@ -375,7 +398,7 @@ void rtw_cfg80211_issue_p2p_provision_request(_adapter *padapter, const u8 *buf,
 void rtw_cfg80211_rx_p2p_action_public(_adapter *padapter, union recv_frame *rframe);
 void rtw_cfg80211_rx_action_p2p(_adapter *padapter, union recv_frame *rframe);
 void rtw_cfg80211_rx_action(_adapter *adapter, union recv_frame *rframe, const char *msg);
-void rtw_cfg80211_rx_mframe(_adapter *adapter, union recv_frame *rframe, const char *msg);
+int rtw_cfg80211_rx_mframe(_adapter *adapter, union recv_frame *rframe, const char *msg);
 void rtw_cfg80211_rx_probe_request(_adapter *padapter, union recv_frame *rframe);
 
 void rtw_cfg80211_external_auth_request(_adapter *padapter, union recv_frame *rframe);
@@ -428,6 +451,7 @@ void rtw_cfg80211_deinit_rfkill(struct wiphy *wiphy);
 #endif
 
 #define rtw_cfg80211_connect_result(wdev, bssid, req_ie, req_ie_len, resp_ie, resp_ie_len, status, gfp) cfg80211_connect_result(wdev_to_ndev(wdev), bssid, req_ie, req_ie_len, resp_ie, resp_ie_len, status, gfp)
+#define rtw_cfg80211_connect_bss(wdev, bssid, bss, req_ie, req_ie_len, resp_ie, resp_ie_len, status, gfp) cfg80211_connect_bss(wdev_to_ndev(wdev), bssid, bss, req_ie, req_ie_len, resp_ie, resp_ie_len, status, gfp, NL80211_TIMEOUT_UNSPECIFIED)
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 2, 0))
 #define rtw_cfg80211_disconnected(wdev, reason, ie, ie_len, locally_generated, gfp) cfg80211_disconnected(wdev_to_ndev(wdev), reason, ie, ie_len, gfp)
@@ -462,45 +486,5 @@ u8 rtw_cfg80211_ch_switch_notify(_adapter *adapter, u8 ch, u8 bw, u8 offset, u8 
 #include "os_ch_utils.h"
 #include "wifi_regd.h"
 #include "rtw_cfgvendor.h"
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 41) && defined (CONFIG_AMLOGIC_KERNEL_VERSION))
-#include <linux/upstream_version.h>
-#endif
-
-static inline void _cfg80211_ch_switch_notify(struct net_device *dev,
-	struct cfg80211_chan_def *chandef, unsigned int link_id)
-{
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
-	return cfg80211_ch_switch_notify(dev, chandef, link_id);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) \
-	|| ( (defined (CONFIG_AMLOGIC_KERNEL_VERSION) && defined (AML_KERNEL_VERSION)) \
-	     && ( (CONFIG_AMLOGIC_KERNEL_VERSION == 13515 && AML_KERNEL_VERSION >= 15)\
-	       || (CONFIG_AMLOGIC_KERNEL_VERSION == 14515 && AML_KERNEL_VERSION >= 12) ) )
-	return cfg80211_ch_switch_notify(dev, chandef, link_id, 0);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 2))
-	return cfg80211_ch_switch_notify(dev, chandef, link_id);
-#else
-	return cfg80211_ch_switch_notify(dev, chandef);
-#endif
-}
-
-static inline void _cfg80211_ch_switch_started_notify(struct net_device *dev,
-	struct cfg80211_chan_def *chandef, unsigned int link_id, u8 count, bool quiet)
-{
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
-	return cfg80211_ch_switch_started_notify(dev, chandef, link_id, count, quiet);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) \
-	|| ( (defined (CONFIG_AMLOGIC_KERNEL_VERSION) && defined (AML_KERNEL_VERSION)) \
-	     && ( (CONFIG_AMLOGIC_KERNEL_VERSION == 13515 && AML_KERNEL_VERSION >= 15)\
-	       || (CONFIG_AMLOGIC_KERNEL_VERSION == 14515 && AML_KERNEL_VERSION >= 12) ) )
-	return cfg80211_ch_switch_started_notify(dev, chandef, link_id, count, quiet, 0);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
-	return cfg80211_ch_switch_started_notify(dev, chandef, link_id, count, quiet);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0))
-	return cfg80211_ch_switch_started_notify(dev, chandef, count, quiet);
-#else
-	return cfg80211_ch_switch_started_notify(dev, chandef, count);
-#endif
-}
 
 #endif /* __IOCTL_CFG80211_H__ */

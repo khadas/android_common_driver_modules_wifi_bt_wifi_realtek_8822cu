@@ -20,6 +20,8 @@
 
 #define RT_TAG	'1178'
 
+ATOMIC_T rtw_warn_on_cnt;
+
 #ifdef DBG_MEMORY_LEAK
 #ifdef PLATFORM_LINUX
 atomic_t _malloc_cnt = ATOMIC_INIT(0);
@@ -304,11 +306,7 @@ void *_rtw_malloc(u32 sz)
 		pbuf = dvr_malloc(sz);
 	else
 #endif
-#ifdef CONFIG_RTKM
-		pbuf = rtkm_kmalloc(sz, in_interrupt() ? GFP_ATOMIC : GFP_KERNEL);
-#else /* !CONFIG_RTKM */
 		pbuf = kmalloc(sz, in_interrupt() ? GFP_ATOMIC : GFP_KERNEL);
-#endif /* CONFIG_RTKM */
 
 #endif
 #ifdef PLATFORM_FREEBSD
@@ -344,9 +342,6 @@ void *_rtw_zmalloc(u32 sz)
 #ifdef PLATFORM_FREEBSD
 	return malloc(sz, M_DEVBUF, M_ZERO | M_NOWAIT);
 #else /* PLATFORM_FREEBSD */
-#ifdef CONFIG_RTKM
-	void *pbuf = rtkm_kzalloc(sz, in_interrupt() ? GFP_ATOMIC : GFP_KERNEL);
-#else /* !CONFIG_RTKM */
 	void *pbuf = _rtw_malloc(sz);
 
 	if (pbuf != NULL) {
@@ -359,7 +354,6 @@ void *_rtw_zmalloc(u32 sz)
 		NdisFillMemory(pbuf, sz, 0);
 #endif
 	}
-#endif /* CONFIG_RTKM */
 
 	return pbuf;
 #endif /* PLATFORM_FREEBSD */
@@ -379,11 +373,7 @@ void _rtw_mfree(void *pbuf, u32 sz)
 		dvr_free(pbuf);
 	else
 #endif
-#ifdef CONFIG_RTKM
-		rtkm_kfree(pbuf, sz);
-#else /* !CONFIG_RTKM */
 		kfree(pbuf);
-#endif /* CONFIG_RTKM */
 
 #endif
 #ifdef PLATFORM_FREEBSD
@@ -1849,231 +1839,6 @@ inline bool _rtw_time_after_eq(systime a, systime b)
 #endif
 }
 
-sysptime rtw_sptime_get(void)
-{
-	/* CLOCK_MONOTONIC */
-#ifdef PLATFORM_LINUX
-	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 17, 0))
-	struct timespec64 cur;
-
-	ktime_get_ts64(&cur);
-	return timespec64_to_ktime(cur);
-	#else
-	struct timespec cur;
-
-	ktime_get_ts(&cur);
-	return timespec_to_ktime(cur);
-	#endif
-#else
-	#error "TBD\n"
-#endif
-}
-
-sysptime rtw_sptime_set(s64 secs, const u32 nsecs)
-{
-#ifdef PLATFORM_LINUX
-	return ktime_set(secs, nsecs);
-#else
-	#error "TBD\n"
-#endif
-}
-
-sysptime rtw_sptime_zero(void)
-{
-#ifdef PLATFORM_LINUX
-	return ktime_set(0, 0);
-#else
-	#error "TBD\n"
-#endif
-}
-
-/*
- *   cmp1  < cmp2: return <0
- *   cmp1 == cmp2: return 0
- *   cmp1  > cmp2: return >0
- */
-int rtw_sptime_cmp(const sysptime cmp1, const sysptime cmp2)
-{
-#ifdef PLATFORM_LINUX
-	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
-	return ktime_compare(cmp1, cmp2);
-	#else
-	if (cmp1.tv64 < cmp2.tv64)
-		return -1;
-	if (cmp1.tv64 > cmp2.tv64)
-		return 1;
-	return 0;
-	#endif
-#else
-	#error "TBD\n"
-#endif
-}
-
-bool rtw_sptime_eql(const sysptime cmp1, const sysptime cmp2)
-{
-#ifdef PLATFORM_LINUX
-	return rtw_sptime_cmp(cmp1, cmp2) == 0;
-#else
-	#error "TBD\n"
-#endif
-}
-
-bool rtw_sptime_is_zero(const sysptime sptime)
-{
-#ifdef PLATFORM_LINUX
-	return rtw_sptime_cmp(sptime, rtw_sptime_zero()) == 0;
-#else
-	#error "TBD\n"
-#endif
-}
-
-/*
- * sub = lhs - rhs, in normalized form
- */
-sysptime rtw_sptime_sub(const sysptime lhs, const sysptime rhs)
-{
-#ifdef PLATFORM_LINUX
-	return ktime_sub(lhs, rhs);
-#else
-	#error "TBD\n"
-#endif
-}
-
-/*
- * add = lhs + rhs, in normalized form
- */
-sysptime rtw_sptime_add(const sysptime lhs, const sysptime rhs)
-{
-#ifdef PLATFORM_LINUX
-	return ktime_add(lhs, rhs);
-#else
-	#error "TBD\n"
-#endif
-}
-
-s64 rtw_sptime_to_ms(const sysptime sptime)
-{
-#ifdef PLATFORM_LINUX
-	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 35))
-	return ktime_to_ms(sptime);
-	#else
-	struct timeval tv = ktime_to_timeval(sptime);
-
-	return (s64) tv.tv_sec * MSEC_PER_SEC + tv.tv_usec / USEC_PER_MSEC;
-	#endif
-#else
-	#error "TBD\n"
-#endif
-}
-
-sysptime rtw_ms_to_sptime(u64 ms)
-{
-#ifdef PLATFORM_LINUX
-	return ns_to_ktime(ms * NSEC_PER_MSEC);
-#else
-	#error "TBD\n"
-#endif
-}
-
-s64 rtw_sptime_to_us(const sysptime sptime)
-{
-#ifdef PLATFORM_LINUX
-	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 22))
-	return ktime_to_us(sptime);
-	#else
-	struct timeval tv = ktime_to_timeval(sptime);
-
-	return (s64) tv.tv_sec * USEC_PER_SEC + tv.tv_usec;
-	#endif
-#else
-	#error "TBD\n"
-#endif
-}
-
-sysptime rtw_us_to_sptime(u64 us)
-{
-#ifdef PLATFORM_LINUX
-	return ns_to_ktime(us * NSEC_PER_USEC);
-#else
-	#error "TBD\n"
-#endif
-}
-
-s64 rtw_sptime_to_ns(const sysptime sptime)
-{
-#ifdef PLATFORM_LINUX
-	return ktime_to_ns(sptime);
-#else
-	#error "TBD\n"
-#endif
-}
-
-sysptime rtw_ns_to_sptime(u64 ns)
-{
-#ifdef PLATFORM_LINUX
-	return ns_to_ktime(ns);
-#else
-	#error "TBD\n"
-#endif
-}
-
-s64 rtw_sptime_diff_ms(const sysptime start, const sysptime end)
-{
-	sysptime diff;
-
-	diff = rtw_sptime_sub(end, start);
-
-	return rtw_sptime_to_ms(diff);
-}
-
-s64 rtw_sptime_pass_ms(const sysptime start)
-{
-	sysptime cur, diff;
-
-	cur = rtw_sptime_get();
-	diff = rtw_sptime_sub(cur, start);
-
-	return rtw_sptime_to_ms(diff);
-}
-
-s64 rtw_sptime_diff_us(const sysptime start, const sysptime end)
-{
-	sysptime diff;
-
-	diff = rtw_sptime_sub(end, start);
-
-	return rtw_sptime_to_us(diff);
-}
-
-s64 rtw_sptime_pass_us(const sysptime start)
-{
-	sysptime cur, diff;
-
-	cur = rtw_sptime_get();
-	diff = rtw_sptime_sub(cur, start);
-
-	return rtw_sptime_to_us(diff);
-}
-
-s64 rtw_sptime_diff_ns(const sysptime start, const sysptime end)
-{
-	sysptime diff;
-
-	diff = rtw_sptime_sub(end, start);
-
-	return rtw_sptime_to_ns(diff);
-}
-
-s64 rtw_sptime_pass_ns(const sysptime start)
-{
-	sysptime cur, diff;
-
-	cur = rtw_sptime_get();
-	diff = rtw_sptime_sub(cur, start);
-
-	return rtw_sptime_to_ns(diff);
-}
-
 void rtw_sleep_schedulable(int ms)
 {
 
@@ -2598,6 +2363,33 @@ inline bool ATOMIC_INC_UNLESS(ATOMIC_T *v, int u)
 }
 
 #ifdef PLATFORM_LINUX
+
+#if defined(CONFIG_RTW_ANDROID_GKI) && !defined(CONFIG_LOAD_FILE_BY_REQ_FW_API)
+#define CONFIG_LOAD_FILE_BY_REQ_FW_API
+#endif
+
+#ifdef CONFIG_LOAD_FILE_BY_REQ_FW_API
+#include <linux/firmware.h>
+
+static const char *get_file_name_from_path(const char *path)
+{
+	char *ret;
+	size_t path_len;
+
+	if (!path)
+		return NULL;
+
+	path_len = strlen(path);
+	if (path_len == 0)
+		return NULL;
+
+	ret = strrchr(path, '/');
+	if (ret && ret - path < path_len)
+		return ret + 1;
+	return NULL;
+}
+#endif /* CONFIG_LOAD_FILE_BY_REQ_FW_API */
+
 #if !defined(CONFIG_RTW_ANDROID_GKI)
 /*
 * Open a file with the specific @param path, @param flag, @param mode
@@ -2709,53 +2501,6 @@ static int isDirReadable(const char *pathname, u32 *sz)
 }
 
 /*
-* Test if the specifi @param path is a file and readable
-* If readable, @param sz is got
-* @param path the path of the file to test
-* @return Linux specific error code
-*/
-static int isFileReadable(const char *path, u32 *sz)
-{
-	struct file *fp;
-	int ret = 0;
-	#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
-	mm_segment_t oldfs;
-	#endif
-	char buf;
-
-	fp = filp_open(path, O_RDONLY, 0);
-	if (IS_ERR(fp))
-		ret = PTR_ERR(fp);
-	else {
-		#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
-		oldfs = get_fs();
-		#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
-		set_fs(KERNEL_DS);
-		#else
-		set_fs(get_ds());
-		#endif
-		#endif
-
-		if (1 != readFile(fp, &buf, 1))
-			ret = PTR_ERR(fp);
-
-		if (ret == 0 && sz) {
-			#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0))
-			*sz = i_size_read(fp->f_path.dentry->d_inode);
-			#else
-			*sz = i_size_read(fp->f_dentry->d_inode);
-			#endif
-		}
-
-		#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
-		set_fs(oldfs);
-		#endif
-		filp_close(fp, NULL);
-	}
-	return ret;
-}
-
-/*
 * Open the file with @param path and wirte @param sz byte of data starting from @param buf into the file
 * @param path the path of the file to open and write
 * @param buf the starting address of the data to write into file
@@ -2802,6 +2547,86 @@ static int storeToFile(const char *path, u8 *buf, u32 sz)
 	return ret;
 }
 #endif /* !defined(CONFIG_RTW_ANDROID_GKI)*/
+
+/*
+* Test if the specifi @param path is a file and readable
+* If readable, @param sz is got
+* @param path the path of the file to test
+* @return Linux specific error code
+*/
+static int isFileReadable(const char *path, u32 *sz)
+{
+#if defined(CONFIG_LOAD_FILE_BY_REQ_FW_API)
+	int ret = -EINVAL;
+	const struct firmware *fw = NULL;
+	const char *name;
+
+	if (path == NULL) {
+		RTW_ERR("%s() NULL pointer\n", __func__);
+		goto exit;
+	}
+
+	name = get_file_name_from_path(path);
+	if (name == NULL) {
+		RTW_ERR("%s() parsing file name fail\n", __func__);
+		goto exit;
+	}
+
+	/* request_firmware() will find file in /vendor/firmware but not in path */
+	ret = request_firmware(&fw, name, NULL);
+	if (ret != 0) {
+		RTW_ERR("%s() request_firmware file : %s, error : %d\n", __func__, name, ret);
+		goto exit;
+	}
+
+	if (sz)
+		*sz = (u32)fw->size;
+
+exit:
+	if (fw)
+		release_firmware(fw);
+
+	return ret;
+#else /* !defined(CONFIG_LOAD_FILE_BY_REQ_FW_API) */
+	struct file *fp;
+	int ret = 0;
+	#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
+	mm_segment_t oldfs;
+	#endif
+	char buf;
+
+	fp = filp_open(path, O_RDONLY, 0);
+	if (IS_ERR(fp))
+		ret = PTR_ERR(fp);
+	else {
+		#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
+		oldfs = get_fs();
+		#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0))
+		set_fs(KERNEL_DS);
+		#else
+		set_fs(get_ds());
+		#endif
+		#endif
+
+		if (1 != readFile(fp, &buf, 1))
+			ret = PTR_ERR(fp);
+
+		if (ret == 0 && sz) {
+			#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0))
+			*sz = i_size_read(fp->f_path.dentry->d_inode);
+			#else
+			*sz = i_size_read(fp->f_dentry->d_inode);
+			#endif
+		}
+
+		#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
+		set_fs(oldfs);
+		#endif
+		filp_close(fp, NULL);
+	}
+	return ret;
+#endif /* defined(CONFIG_LOAD_FILE_BY_REQ_FW_API) */
+}
 #endif /* PLATFORM_LINUX */
 
 #if !defined(CONFIG_RTW_ANDROID_GKI)
@@ -2833,33 +2658,17 @@ int rtw_is_dir_readable(const char *path)
 */
 static int retriveFromFile(const char *path, u8 *buf, u32 sz)
 {
-#if defined(CONFIG_RTW_ANDROID_GKI)
+#if defined(CONFIG_LOAD_FILE_BY_REQ_FW_API)
 	int ret = -EINVAL;
 	const struct firmware *fw = NULL;
-	char* const delim = "/";
-	char *name, *token, *cur, *path_tmp = NULL;
-
+	const char *name;
 
 	if (path == NULL || buf == NULL) {
 		RTW_ERR("%s() NULL pointer\n", __func__);
 		goto err;
 	}
 
-	path_tmp = kstrdup(path, GFP_KERNEL);
-	if (path_tmp == NULL) {
-		RTW_ERR("%s() cannot copy path for parsing file name\n", __func__);
-		goto err;
-	}
-
-	/* parsing file name from path */
-	cur = path_tmp;
-	token = strsep(&cur, delim);
-	while (token != NULL) {
-		token = strsep(&cur, delim);
-		if(token)
-			name = token;
-	}
-
+	name = get_file_name_from_path(path);
 	if (name == NULL) {
 		RTW_ERR("%s() parsing file name fail\n", __func__);
 		goto err;
@@ -2870,7 +2679,7 @@ static int retriveFromFile(const char *path, u8 *buf, u32 sz)
 	if (ret == 0) {
 		RTW_INFO("%s() Success. retrieve file : %s, file size : %zu\n", __func__, name, fw->size);
 
-		if ((u32)fw->size < sz) {
+		if ((u32)fw->size <= sz) {
 			_rtw_memcpy(buf, fw->data, (u32)fw->size);
 			ret = (u32)fw->size;
 			goto exit;
@@ -2889,12 +2698,10 @@ static int retriveFromFile(const char *path, u8 *buf, u32 sz)
 err:
 	RTW_ERR("%s() Fail. retrieve file : %s, error : %d\n", __func__, path, ret);
 exit:
-	if (path_tmp)
-		kfree(path_tmp);
 	if (fw)
 		release_firmware(fw);
 	return ret;
-#else /* !defined(CONFIG_RTW_ANDROID_GKI) */
+#else /* !defined(CONFIG_LOAD_FILE_BY_REQ_FW_API) */
 	int ret = -1;
 	#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 	mm_segment_t oldfs;
@@ -2931,7 +2738,7 @@ exit:
 		ret =  -EINVAL;
 	}
 	return ret;
-#endif /* defined(CONFIG_RTW_ANDROID_GKI) */
+#endif /* defined(CONFIG_LOAD_FILE_BY_REQ_FW_API) */
 }
 
 /*
@@ -2942,15 +2749,10 @@ exit:
 int rtw_is_file_readable(const char *path)
 {
 #ifdef PLATFORM_LINUX
-#if !defined(CONFIG_RTW_ANDROID_GKI)
 	if (isFileReadable(path, NULL) == 0)
 		return _TRUE;
 	else
 		return _FALSE;
-#else
-	RTW_INFO("%s() Android GKI prohibbit kernel_read, return _TRUE\n", __func__);
-	return  _TRUE;
-#endif /* !defined(CONFIG_RTW_ANDROID_GKI) */
 #else
 	/* Todo... */
 	return _FALSE;
@@ -2966,16 +2768,10 @@ int rtw_is_file_readable(const char *path)
 int rtw_is_file_readable_with_size(const char *path, u32 *sz)
 {
 #ifdef PLATFORM_LINUX
-#if !defined(CONFIG_RTW_ANDROID_GKI)
 	if (isFileReadable(path, sz) == 0)
 		return _TRUE;
 	else
 		return _FALSE;
-#else
-	RTW_INFO("%s() Android GKI prohibbit kernel_read, return _TRUE\n", __func__);
-	*sz = 0;
-	return  _TRUE;
-#endif /* !defined(CONFIG_RTW_ANDROID_GKI) */
 #else
 	/* Todo... */
 	return _FALSE;
@@ -3046,7 +2842,7 @@ struct net_device *rtw_alloc_etherdev_with_old_priv(int sizeof_priv, void *old_p
 	struct rtw_netdev_priv_indicator *pnpi;
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 35))
-	pnetdev = alloc_etherdev_mq(sizeof(struct rtw_netdev_priv_indicator), 4);
+	pnetdev = alloc_etherdev_mq(sizeof(struct rtw_netdev_priv_indicator), 5);
 #else
 	pnetdev = alloc_etherdev(sizeof(struct rtw_netdev_priv_indicator));
 #endif
@@ -3067,7 +2863,7 @@ struct net_device *rtw_alloc_etherdev(int sizeof_priv)
 	struct rtw_netdev_priv_indicator *pnpi;
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 35))
-	pnetdev = alloc_etherdev_mq(sizeof(struct rtw_netdev_priv_indicator), 4);
+	pnetdev = alloc_etherdev_mq(sizeof(struct rtw_netdev_priv_indicator), 5);
 #else
 	pnetdev = alloc_etherdev(sizeof(struct rtw_netdev_priv_indicator));
 #endif
@@ -3177,36 +2973,6 @@ void module_init_exit_wrapper(void *arg)
 }
 
 #endif /* PLATFORM_FREEBSD */
-
-#ifdef CONFIG_PLATFORM_SPRD
-	#ifdef do_div
-		#undef do_div
-	#endif
-	#include <asm-generic/div64.h>
-#endif
-
-u64 rtw_modular64(u64 x, u64 y)
-{
-#ifdef PLATFORM_LINUX
-	return do_div(x, y);
-#elif defined(PLATFORM_WINDOWS)
-	return x % y;
-#elif defined(PLATFORM_FREEBSD)
-	return x % y;
-#endif
-}
-
-u64 rtw_division64(u64 x, u64 y)
-{
-#ifdef PLATFORM_LINUX
-	do_div(x, y);
-	return x;
-#elif defined(PLATFORM_WINDOWS)
-	return x / y;
-#elif defined(PLATFORM_FREEBSD)
-	return x / y;
-#endif
-}
 
 inline u32 rtw_random32(void)
 {
@@ -3590,6 +3356,7 @@ void dump_blacklist(void *sel, _queue *blist, const char *title)
 {
 	struct blacklist_ent *ent = NULL;
 	_list *list, *head;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	enter_critical_bh(&blist->lock);
 	head = &blist->queue;
@@ -3604,9 +3371,9 @@ void dump_blacklist(void *sel, _queue *blist, const char *title)
 			list = get_next(list);
 
 			if (rtw_time_after(rtw_get_current_time(), ent->exp_time))
-				RTW_PRINT_SEL(sel, MAC_FMT" expired\n", MAC_ARG(ent->addr));
+				RTW_PRINT_SEL(sel, "%s expired\n", get_macaddr_str(mac_addr_str, sel, ent->addr));
 			else
-				RTW_PRINT_SEL(sel, MAC_FMT" %u\n", MAC_ARG(ent->addr)
+				RTW_PRINT_SEL(sel, "%s %u\n", get_macaddr_str(mac_addr_str, sel, ent->addr)
 					, rtw_get_remaining_time_ms(ent->exp_time));
 		}
 
@@ -3629,7 +3396,7 @@ inline BOOLEAN is_null(char c)
 		return _FALSE;
 }
 
-inline BOOLEAN is_all_null(char *c, int len)
+inline BOOLEAN is_all_null(const char *c, int len)
 {
 	for (; len > 0; len--)
 		if (c[len - 1] != '\0')

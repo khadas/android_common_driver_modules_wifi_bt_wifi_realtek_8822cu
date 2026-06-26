@@ -17,6 +17,11 @@
 #include "autoconf.h"
 #include "hal_ic_cfg.h"
 
+#ifdef PRIVATE_R
+	#define CONFIG_RTW_CHSEL_PREF_BAND BAND_ON_5G
+	#define CONFIG_RTW_CHSEL_PREF_CH 36
+#endif
+
 #define CONFIG_RSSI_PRIORITY
 
 /* 
@@ -54,12 +59,10 @@
 
 #endif
 
-#if 0
 #if defined(CONFIG_MCC_MODE) && defined(CONFIG_BT_COEXIST)
 
 	#error "Disable BT COEXIST before enable MCC MODE\n"
 
-#endif
 #endif
 
 #if defined(CONFIG_MCC_MODE) && defined(CONFIG_TDLS)
@@ -105,10 +108,6 @@
 	#if (CONFIG_RTW_ANDROID > 4)
 	#ifndef CONFIG_RADIO_WORK
 	#define CONFIG_RADIO_WORK
-	#endif
-	/* Default enable concurrent mode for most application */
-	#ifndef CONFIG_CONCURRENT_MODE
-	#define CONFIG_CONCURRENT_MODE
 	#endif
 	#endif
 
@@ -168,7 +167,7 @@
 	#endif
 	#if (CONFIG_RTW_ANDROID >= 10)
 	#ifndef CONFIG_RTW_CFGVENDOR_WIFI_OFFLOAD
-	#define CONFIG_RTW_CFGVENDOR_WIFI_OFFLOAD
+	//#define CONFIG_RTW_CFGVENDOR_WIFI_OFFLOAD
 	#endif
 	#ifndef CONFIG_RTW_HOSTAPD_ACS
 	#define CONFIG_RTW_HOSTAPD_ACS
@@ -258,6 +257,10 @@
 	#ifdef CONFIG_BEAMFORMING
 		#undef CONFIG_BEAMFORMING
 	#endif
+#endif
+
+#ifndef CONFIG_RTW_EFUSE_FILE_EN_MODE
+#define CONFIG_RTW_EFUSE_FILE_EN_MODE 1 /* 1: prefer HW */
 #endif
 
 #ifndef CONFIG_RTW_DATA_BMC_TO_UC
@@ -383,7 +386,7 @@
 #endif
 
 #ifndef CONFIG_RTW_EDCCA_MODE_SEL
-#define CONFIG_RTW_EDCCA_MODE_SEL 0 /* 0:RTW_EDCCA_NORM, 0xFF:RTW_EDCCA_AUTO */
+#define CONFIG_RTW_EDCCA_MODE_SEL 0 /* 0:RTW_EDCCA_NORM, 255:RTW_EDCCA_AUTO */
 #endif
 
 #ifndef CONFIG_RTW_ADAPTIVITY_EN
@@ -414,8 +417,16 @@
 #define CONFIG_RTW_DIS_CH_FLAGS NULL
 #endif
 
+#ifndef CONFIG_RTW_EXTRA_ALPHA2
+#define CONFIG_RTW_EXTRA_ALPHA2 NULL
+#endif
+
 #ifndef CONFIG_RTW_BCN_HINT_VALID_MS
 #define CONFIG_RTW_BCN_HINT_VALID_MS (60 * 1000)
+#endif
+
+#ifndef CONFIG_RTW_ENV
+#define CONFIG_RTW_ENV 0 /* 0:ANY */
 #endif
 
 #ifndef CONFIG_RTW_COUNTRY_IE_SLAVE_EN_MODE
@@ -423,7 +434,7 @@
 #endif
 
 #ifndef CONFIG_RTW_COUNTRY_IE_SLAVE_FLAGS
-#define CONFIG_RTW_COUNTRY_IE_SLAVE_FLAGS 0x01 /* BIT0: take intersection when having multiple received IEs */
+#define CONFIG_RTW_COUNTRY_IE_SLAVE_FLAGS 0x00
 #endif
 
 #ifndef CONFIG_RTW_COUNTRY_IE_SLAVE_EN_ROLE
@@ -434,8 +445,16 @@
 #define CONFIG_RTW_COUNTRY_IE_SLAVE_EN_IFBMP 0xFF /* all iface */
 #endif
 
+#ifndef CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_BAND_BMP
+#define CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_BAND_BMP 0xFF /* all band */
+#endif
+
 #ifndef CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_INT_MS
-#define CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_INT_MS (60 * 1000)
+#define CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_INT_MS (50 * 60 * 1000)
+#endif
+
+#ifndef CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_URGENT_MS
+#define CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_URGENT_MS (55 * 60 * 1000)
 #endif
 
 #ifndef CONFIG_IEEE80211_BAND_5GHZ
@@ -455,7 +474,19 @@
 
 #ifndef CONFIG_DFS
 #define CONFIG_DFS 1
-#define CONFIG_ECSA 1
+	#ifndef CONFIG_ECSA
+	#define CONFIG_ECSA
+	#endif
+#endif
+
+#ifndef CONFIG_RTW_CHSEL_BAND_OPT
+#define CONFIG_RTW_CHSEL_BAND_OPT 2 /* 2: RTW_CHSEL_BAND_SAME_FIRST */
+#endif
+#ifndef CONFIG_RTW_CHSEL_PREF_BAND
+#define CONFIG_RTW_CHSEL_PREF_BAND BAND_MAX
+#endif
+#ifndef CONFIG_RTW_CHSEL_PREF_CH
+#define CONFIG_RTW_CHSEL_PREF_CH 0
 #endif
 
 #if CONFIG_IEEE80211_BAND_5GHZ && CONFIG_DFS && defined(CONFIG_AP_MODE)
@@ -516,19 +547,8 @@
 	#define CONFIG_TXPWR_LIMIT_EN 0
 #endif
 
-#ifndef RTW_DEF_MODULE_REGULATORY_CERT
-	#define RTW_DEF_MODULE_REGULATORY_CERT 0
-#endif
-
-#if RTW_DEF_MODULE_REGULATORY_CERT
-	#ifdef CONFIG_REGD_SRC_FROM_OS
-	#error "CONFIG_REGD_SRC_FROM_OS is not supported when enable RTW_DEF_MODULE_REGULATORY_CERT"
-	#endif
-	/* force enable TX power by rate and TX power limit */
-	#undef CONFIG_TXPWR_BY_RATE_EN
-	#undef CONFIG_TXPWR_LIMIT_EN
-	#define CONFIG_TXPWR_BY_RATE_EN 1
-	#define CONFIG_TXPWR_LIMIT_EN 1
+#ifndef CONFIG_COUNTRY_CHPLAN_EDCCA_OVERRIDE
+#define CONFIG_COUNTRY_CHPLAN_EDCCA_OVERRIDE 0
 #endif
 
 #if !CONFIG_TXPWR_LIMIT && CONFIG_TXPWR_LIMIT_EN
@@ -540,8 +560,18 @@
 #define CONFIG_RTW_ACTIVE_TPC_REPORT 1 /* 0:incapable, 1:capable, 2:auto enable */
 #endif
 
+#if CONFIG_TXPWR_LIMIT
+#ifndef CONFIG_80211D
+#define CONFIG_80211D /* define 802.11d for regulatory check */
+#endif
+#endif
+
 #ifndef CONFIG_RTW_REGD_SRC
 #define CONFIG_RTW_REGD_SRC 1 /* 0:RTK_PRIV, 1:OS */
+#endif
+
+#ifndef CONFIG_RTW_REGD_SRC_OS_11D
+#define CONFIG_RTW_REGD_SRC_OS_11D 1 /* 0:disable, 1:enable */
 #endif
 
 #define CONFIG_IOCTL_WEXT
@@ -549,7 +579,6 @@
 #ifdef CONFIG_RTW_IPCAM_APPLICATION
 	#undef CONFIG_TXPWR_BY_RATE_EN
 	#define CONFIG_TXPWR_BY_RATE_EN 1
-	#define CONFIG_RTW_CUSTOMIZE_BEEDCA		0x0000431C
 	#define CONFIG_RTW_CUSTOMIZE_BWMODE		0x00
 	#define CONFIG_RTW_CUSTOMIZE_RLSTA		0x30
 	#define CONFIG_CHECK_SPECIFIC_IE_CONTENT
@@ -804,6 +833,25 @@ defined(CONFIG_RTL8723F) || defined(CONFIG_RTL8822E) /*|| defined(CONFIG_RTL8814
 #define CONFIG_RTW_SDIO_RELEASE_IRQ	2
 #endif
 
+#ifdef CONFIG_RTW_IO_RECORDS
+	#ifndef CONFIG_RTW_IO_RECORDS_STATIC
+	#define CONFIG_RTW_IO_RECORDS_STATIC 0
+	#endif
+	#ifndef CONFIG_RTW_IO_RECORDS_NUM
+#if defined(CONFIG_USB_HCI)
+	#define CONFIG_RTW_IO_RECORDS_NUM 100
+#else
+	#define CONFIG_RTW_IO_RECORDS_NUM 30000
+#endif
+	#endif
+	#ifndef CONFIG_RTW_IO_RECORDS_ENABLE
+	#define CONFIG_RTW_IO_RECORDS_ENABLE true
+	#endif
+	#ifndef CONFIG_RTW_IO_RECORDS_LOOP
+	#define CONFIG_RTW_IO_RECORDS_LOOP true
+	#endif
+#endif /* CONFIG_RTW_IO_RECORDS */
+
 /*
  * Add by Lucas@2016/02/15
  * For RX Aggregation
@@ -822,6 +870,7 @@ defined(CONFIG_RTL8723F) || defined(CONFIG_RTL8822E) /*|| defined(CONFIG_RTL8814
 	#ifndef CONFIG_RTW_ACS
 		#define CONFIG_RTW_ACS
 	#endif
+	#define CONFIG_SCAN_REPORT_ENQUEUE
 #endif /*CONFIG_RTW_80211K*/
 
 #ifdef DBG_CONFIG_ERROR_RESET

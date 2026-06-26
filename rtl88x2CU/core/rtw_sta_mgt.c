@@ -313,7 +313,11 @@ u32	_rtw_init_sta_priv(struct	sta_priv *pstapriv)
 	/* pstapriv->expire_to = 900; */ /* 900*2 = 1800 sec = 30 min, expire after no any traffic. */
 	/* pstapriv->expire_to = 30; */ /* 30*2 = 60 sec = 1 min, expire after no any traffic. */
 #ifdef CONFIG_ACTIVE_KEEP_ALIVE_CHECK
-	pstapriv->expire_to = 3; /* 3*2 = 6 sec */
+	#ifdef RTW_WKARD_KEEP_ALIVE_DROP_MAC
+		pstapriv->expire_to = 0;
+	#else
+		pstapriv->expire_to = 3; /* 3*2 = 6 sec */
+	#endif
 #else
 	pstapriv->expire_to = 60;/* 60*2 = 120 sec = 2 min, expire after no any traffic. */
 #endif
@@ -1145,7 +1149,7 @@ void rtw_stapriv_asoc_list_unlock(struct sta_priv *stapriv)
 
 void rtw_stapriv_asoc_list_add(struct sta_priv *stapriv, struct sta_info *sta)
 {
-	rtw_warn_on(!_rtw_spin_is_locked(&stapriv->asoc_list_lock));
+	_rtw_spin_warn_locked(&stapriv->asoc_list_lock, false);
 	rtw_list_insert_tail(&sta->asoc_list, &stapriv->asoc_list);
 	stapriv->asoc_list_cnt++;
 #ifdef CONFIG_RTW_TOKEN_BASED_XMIT
@@ -1156,7 +1160,7 @@ void rtw_stapriv_asoc_list_add(struct sta_priv *stapriv, struct sta_info *sta)
 
 void rtw_stapriv_asoc_list_del(struct sta_priv *stapriv, struct sta_info *sta)
 {
-	rtw_warn_on(!_rtw_spin_is_locked(&stapriv->asoc_list_lock));
+	_rtw_spin_warn_locked(&stapriv->asoc_list_lock, false);
 	rtw_list_delete(&sta->asoc_list);
 	stapriv->asoc_list_cnt--;
 #ifdef CONFIG_RTW_TOKEN_BASED_XMIT
@@ -1182,7 +1186,6 @@ const char *const _acl_mode_str[RTW_ACL_MODE_MAX] = {
 u8 _rtw_access_ctrl(_adapter *adapter, u8 period, const u8 *mac_addr)
 {
 	u8 res = _TRUE;
-	_irqL irqL;
 	_list *list, *head;
 	struct rtw_wlan_acl_node *acl_node;
 	u8 match = _FALSE;
@@ -1202,7 +1205,7 @@ u8 _rtw_access_ctrl(_adapter *adapter, u8 period, const u8 *mac_addr)
 		&& acl->mode != RTW_ACL_MODE_DENY_UNLESS_LISTED)
 		goto exit;
 
-	_enter_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinlock_bh(&(acl_node_q->lock));
 	head = get_list_head(acl_node_q);
 	list = get_next(head);
 	while (rtw_end_of_queue_search(head, list) == _FALSE) {
@@ -1216,7 +1219,7 @@ u8 _rtw_access_ctrl(_adapter *adapter, u8 period, const u8 *mac_addr)
 			}
 		}
 	}
-	_exit_critical_bh(&(acl_node_q->lock), &irqL);
+	_rtw_spinunlock_bh(&(acl_node_q->lock));
 
 	if (acl->mode == RTW_ACL_MODE_ACCEPT_UNLESS_LISTED)
 		res = (match == _TRUE) ?  _FALSE : _TRUE;
@@ -1243,18 +1246,21 @@ void dump_macaddr_acl(void *sel, _adapter *adapter)
 	struct sta_priv *stapriv = &adapter->stapriv;
 	struct wlan_acl_pool *acl;
 	int i, j;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	for (j = 0; j < RTW_ACL_PERIOD_NUM; j++) {
 		RTW_PRINT_SEL(sel, "period:%s(%d)\n", acl_period_str(j), j);
 
 		acl = &stapriv->acl_list[j];
+		_rtw_spinlock_bh(&(acl->acl_node_q.lock));
 		RTW_PRINT_SEL(sel, "mode:%s(%d)\n", acl_mode_str(acl->mode), acl->mode);
 		RTW_PRINT_SEL(sel, "num:%d/%d\n", acl->num, NUM_ACL);
 		for (i = 0; i < NUM_ACL; i++) {
 			if (acl->aclnode[i].valid == _FALSE)
 				continue;
-			RTW_PRINT_SEL(sel, MAC_FMT"\n", MAC_ARG(acl->aclnode[i].addr));
+			RTW_PRINT_SEL(sel, "%s\n", get_macaddr_str(mac_addr_str, sel, acl->aclnode[i].addr));
 		}
+		_rtw_spinunlock_bh(&(acl->acl_node_q.lock));
 		RTW_PRINT_SEL(sel, "\n");
 	}
 }
@@ -1441,13 +1447,14 @@ void dump_pre_link_sta_ctl(void *sel, struct sta_priv *stapriv)
 {
 	struct pre_link_sta_ctl_t *pre_link_sta_ctl = &stapriv->pre_link_sta_ctl;
 	int i;
+	char mac_addr_str[MAC_FMT_LEN];
 
 	RTW_PRINT_SEL(sel, "num:%d/%d\n", pre_link_sta_ctl->num, RTW_PRE_LINK_STA_NUM);
 
 	for (i = 0; i < RTW_PRE_LINK_STA_NUM; i++) {
 		if (pre_link_sta_ctl->node[i].valid == _FALSE)
 			continue;
-		RTW_PRINT_SEL(sel, MAC_FMT"\n", MAC_ARG(pre_link_sta_ctl->node[i].addr));
+		RTW_PRINT_SEL(sel, "%s\n", get_macaddr_str(mac_addr_str, sel, pre_link_sta_ctl->node[i].addr));
 	}
 }
 #endif /* CONFIG_RTW_PRE_LINK_STA */

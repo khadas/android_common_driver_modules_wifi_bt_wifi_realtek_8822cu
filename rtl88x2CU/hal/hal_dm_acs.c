@@ -44,7 +44,7 @@ static void _rtw_bss_nums_count(_adapter *adapter, u8 *pbss_nums)
 		pnetwork = LIST_CONTAINOR(plist, struct wlan_network, list);
 		if (!pnetwork)
 			break;
-		chan_idx = rtw_chset_search_ch(adapter_to_chset(adapter), pnetwork->network.Configuration.DSConfig);
+		chan_idx = rtw_chset_search_ch_include_dis(adapter_to_chset(adapter), pnetwork->network.Configuration.DSConfig);
 		if ((chan_idx == -1) || (chan_idx >= MAX_CHANNEL_NUM)) {
 			RTW_ERR("%s can't get chan_idx(CH:%d)\n",
 				__func__, pnetwork->network.Configuration.DSConfig);
@@ -190,7 +190,7 @@ void rtw_acs_get_rst(_adapter *adapter)
 	if (!hal_data->acs.triggered)
 		return;
 
-	chan_idx = rtw_chset_search_ch(adapter_to_chset(adapter), cur_chan);
+	chan_idx = rtw_chset_search_ch_include_dis(adapter_to_chset(adapter), cur_chan);
 	if ((chan_idx == -1) || (chan_idx >= MAX_CHANNEL_NUM)) {
 		RTW_ERR("[ACS] %s can't get chan_idx(CH:%d)\n", __func__, cur_chan);
 		return;

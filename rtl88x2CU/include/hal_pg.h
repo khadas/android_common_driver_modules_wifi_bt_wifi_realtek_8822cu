@@ -835,6 +835,7 @@
  * **************************************************** */
 #define EETYPE_TX_PWR							0x0
 #define EETYPE_MAX_RFE_8192F					0x31
+#define EEPROM_MAX_RFE_8703B					0x31
 /* ****************************************************
  *			EEPROM/Efuse Default Value
  * **************************************************** */
@@ -944,6 +945,7 @@
 #define EEPROM_DEFAULT_CHANNEL_PLAN		0x7F
 #define EEPROM_DEFAULT_BOARD_OPTION		0x00
 #define EEPROM_DEFAULT_RFE_OPTION_8192E 0xFF
+#define EEPROM_DEFAULT_RFE_OPTION_8703B 0xFF
 #define EEPROM_DEFAULT_RFE_OPTION_8188E 0xFF
 #define EEPROM_DEFAULT_RFE_OPTION		0x04
 #define EEPROM_DEFAULT_FEATURE_OPTION	0x00

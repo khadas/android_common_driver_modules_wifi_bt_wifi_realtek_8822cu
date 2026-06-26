@@ -391,7 +391,7 @@ int rtw_cmd_filter(struct cmd_priv *pcmdpriv, struct cmd_obj *cmd_obj)
 		struct drvextra_cmd_parm *parm = (struct drvextra_cmd_parm *)cmd_obj->parmbuf;
 
 		if (parm->ec_id == POWER_SAVING_CTRL_WK_CID)
-			if (parm->type == IPS_CTRL_LEAVE_SET_MODE)
+			if (parm->type == IPS_CTRL_LEAVE_SET_MODE || parm->type == IPS_CTRL_LEAVE_SCAN)
 				return _SUCCESS;
 	}
 
@@ -488,6 +488,46 @@ void rtw_stop_cmd_thread(_adapter *adapter)
 	}
 }
 
+#define GEN_MLME_EXT_HANDLER(id, cmd, cb) [id] = { .cmd_hdl = cmd, .callback = cb},
+
+static const struct rtw_cmd wlancmds[] = {
+	GEN_MLME_EXT_HANDLER(CMD_JOINBSS, join_cmd_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_DISCONNECT, disconnect_hdl, rtw_disassoc_cmd_callback)
+	GEN_MLME_EXT_HANDLER(CMD_CREATE_BSS, createbss_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SET_OPMODE, setopmode_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SITE_SURVEY, sitesurvey_cmd_hdl, rtw_survey_cmd_callback)
+	GEN_MLME_EXT_HANDLER(CMD_SET_AUTH, setauth_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SET_KEY, setkey_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SET_STAKEY, set_stakey_hdl, rtw_setstaKey_cmdrsp_callback)
+	GEN_MLME_EXT_HANDLER(CMD_ADD_BAREQ, add_ba_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SET_CHANNEL, rtw_set_chbw_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_TX_BEACON, tx_beacon_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SET_MLME_EVT, mlme_evt_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SET_DRV_EXTRA, rtw_drvextra_cmd_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_SET_CHANPLAN, rtw_set_chplan_hdl, NULL)
+#ifdef CONFIG_RTW_LED_HANDLED_BY_CMD_THREAD
+	GEN_MLME_EXT_HANDLER(CMD_LEDBLINK, led_blink_hdl, NULL)
+#endif
+	GEN_MLME_EXT_HANDLER(CMD_SET_CHANSWITCH, set_csa_hdl, NULL)
+#ifdef CONFIG_TDLS
+	GEN_MLME_EXT_HANDLER(CMD_TDLS, tdls_hdl, NULL)
+#endif
+	GEN_MLME_EXT_HANDLER(CMD_CHK_BMCSLEEPQ, chk_bmc_sleepq_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_RUN_INTHREAD, run_in_thread_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_ADD_BARSP, add_ba_rsp_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_RM_POST_EVENT, rm_post_event_hdl, NULL)
+#ifdef CONFIG_RTW_MESH
+	GEN_MLME_EXT_HANDLER(CMD_SET_MESH_PLINK_STATE, rtw_mesh_set_plink_state_cmd_hdl, NULL)
+#endif
+	GEN_MLME_EXT_HANDLER(CMD_DO_IQK, rtw_iqk_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_GET_CHANPLAN, rtw_get_chplan_hdl, rtw_get_chplan_callback)
+	GEN_MLME_EXT_HANDLER(CMD_WRITE_BCN_LEN, rtw_write_bcnlen_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_AP_CHANSWITCH, set_ap_csa_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_REQ_TXRPT, rtw_reqtxrpt_cmd_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_BCN_CONTROL, bcn_control_hdl, NULL)
+	GEN_MLME_EXT_HANDLER(CMD_STA_CSA_UPDATE_CAP, rtw_csa_sta_update_cap_hdl, NULL)
+};
+
 thread_return rtw_cmd_thread(thread_context context)
 {
 	u8 ret;
@@ -577,7 +617,7 @@ _next:
 				if (extra_parm && extra_parm->pbuf && extra_parm->size > 0)
 					rtw_mfree(extra_parm->pbuf, extra_parm->size);
 			}
-			#if CONFIG_DFS
+			#ifdef CONFIG_ECSA
 			else if (pcmd->cmdcode == CMD_SET_CHANSWITCH)
 				adapter_to_rfctl(padapter)->csa_ch = 0;
 			#endif
@@ -683,7 +723,7 @@ post_process:
 			if (extra_parm->pbuf && extra_parm->size > 0)
 				rtw_mfree(extra_parm->pbuf, extra_parm->size);
 		}
-		#if CONFIG_DFS
+		#ifdef CONFIG_ECSA
 		else if (pcmd->cmdcode == CMD_SET_CHANSWITCH)
 			adapter_to_rfctl(padapter)->csa_ch = 0;
 		#endif
@@ -774,13 +814,39 @@ void rtw_evt_notify_isr(struct evt_priv *pevtpriv)
 }
 #endif
 
-void rtw_init_sitesurvey_parm(_adapter *padapter, struct sitesurvey_parm *pparm)
+void rtw_init_sitesurvey_parm(struct sitesurvey_parm *pparm)
 {
-	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
-
-
 	_rtw_memset(pparm, 0, sizeof(struct sitesurvey_parm));
-	pparm->scan_mode = pmlmepriv->scan_mode;
+	pparm->scan_mode = SCAN_ACTIVE;
+}
+
+void rtw_auto_scan_ch_list_init(struct sitesurvey_parm *parm, u8 band_bmp, u8 flags)
+{
+	u8 ch_num = 0;
+	int band, i;
+	u8 (*center_chs_num)(u8);
+	u8 (*center_chs)(u8, u8);
+	u8 cch_num;
+
+	for (band = 0; band < BAND_MAX; band++) {
+		if (!(band_bmp & band_to_band_cap(band)))
+			continue;
+
+		center_chs_num = center_chs_num_of_band[band];
+		center_chs = center_chs_of_band[band];
+		if (!center_chs_num || !center_chs)
+			continue;
+
+		cch_num = center_chs_num(CHANNEL_WIDTH_20);
+		for (i = 0; i < cch_num; i++) {
+			/* parm->ch[ch_num].band = band; */
+			parm->ch[ch_num].hw_value = center_chs(CHANNEL_WIDTH_20, i);
+			parm->ch[ch_num].flags = flags;
+			ch_num++;
+		}
+	}
+
+	parm->ch_num = ch_num;
 }
 
 /*
@@ -810,16 +876,16 @@ u8 rtw_sitesurvey_cmd(_adapter *padapter, struct sitesurvey_parm *pparm)
 	if (ph2c == NULL)
 		return _FAIL;
 
-	psurveyPara = (struct sitesurvey_parm *)rtw_zmalloc(sizeof(struct sitesurvey_parm));
+	psurveyPara = rtw_malloc(sizeof(struct sitesurvey_parm));
 	if (psurveyPara == NULL) {
-		rtw_mfree((unsigned char *) ph2c, sizeof(struct cmd_obj));
+		rtw_mfree(ph2c, sizeof(struct cmd_obj));
 		return _FAIL;
 	}
 
 	if (pparm)
 		_rtw_memcpy(psurveyPara, pparm, sizeof(struct sitesurvey_parm));
 	else
-		psurveyPara->scan_mode = pmlmepriv->scan_mode;
+		rtw_init_sitesurvey_parm(psurveyPara);
 
 	rtw_free_network_queue(padapter, _FALSE);
 
@@ -859,20 +925,13 @@ void rtw_readtssi_cmdrsp_callback(_adapter	*padapter,  struct cmd_obj *pcmd)
 
 #ifdef CONFIG_AP_MODE
 static u8 rtw_createbss_cmd(_adapter  *adapter, int flags, bool adhoc
-	, u8 ifbmp, u8 excl_ifbmp, s16 req_ch, s8 req_bw, s8 req_offset)
+	, u8 ifbmp, u8 excl_ifbmp, struct bss_ch_sel_req ch_sel)
 {
 	struct cmd_obj *cmdobj;
 	struct createbss_parm *parm;
 	struct cmd_priv *pcmdpriv = &adapter->cmdpriv;
 	struct submit_ctx sctx;
 	u8 res = _SUCCESS;
-
-	if (req_ch > 0 && req_bw >= 0 && req_offset >= 0) {
-		if (!rtw_chset_is_chbw_valid(adapter_to_chset(adapter), req_ch, req_bw, req_offset, 0, 0)) {
-			res = _FAIL;
-			goto exit;
-		}
-	}
 
 	/* prepare cmd parameter */
 	parm = (struct createbss_parm *)rtw_zmalloc(sizeof(*parm));
@@ -888,9 +947,7 @@ static u8 rtw_createbss_cmd(_adapter  *adapter, int flags, bool adhoc
 		parm->adhoc = 0;
 		parm->ifbmp = ifbmp;
 		parm->excl_ifbmp = excl_ifbmp;
-		parm->req_ch = req_ch;
-		parm->req_bw = req_bw;
-		parm->req_offset = req_offset;
+		parm->ch_sel = ch_sel;
 	}
 
 	if (flags & RTW_CMDF_DIRECTLY) {
@@ -931,29 +988,38 @@ exit:
 
 inline u8 rtw_create_ibss_cmd(_adapter *adapter, int flags)
 {
+	struct bss_ch_sel_req ch_sel = DUMMY_BSS_CH_SEL_REQ;
+
 	return rtw_createbss_cmd(adapter, flags
 		, 1
 		, 0, 0
-		, 0, REQ_BW_NONE, REQ_OFFSET_NONE /* for now, adhoc doesn't support ch,bw,offset request */
+		, ch_sel
 	);
 }
 
 inline u8 rtw_startbss_cmd(_adapter *adapter, int flags)
 {
+	struct bss_ch_sel_req ch_sel = DUMMY_BSS_CH_SEL_REQ;
+
 	return rtw_createbss_cmd(adapter, flags
 		, 0
 		, BIT(adapter->iface_id), 0
-		, 0, REQ_BW_NONE, REQ_OFFSET_NONE /* excute entire AP setup cmd */
+		, ch_sel
 	);
 }
 
 inline u8 rtw_change_bss_chbw_cmd(_adapter *adapter, int flags
 	, u8 ifbmp, u8 excl_ifbmp, s16 req_ch, s8 req_bw, s8 req_offset)
 {
+	struct bss_ch_sel_req ch_sel = {REQ_BAND_NONE, req_ch, req_bw, req_offset};
+
+	if (req_ch > 0)
+		ch_sel.band = rtw_is_2g_ch(req_ch) ? BAND_ON_24G : BAND_ON_5G;
+
 	return rtw_createbss_cmd(adapter, flags
 		, 0
 		, ifbmp, excl_ifbmp
-		, req_ch, req_bw, req_offset
+		, ch_sel
 	);
 }
 
@@ -962,7 +1028,7 @@ inline u8 rtw_change_bss_bchbw_cmd(_adapter *adapter, int flags
 {
 	/* 2G/5G band only, single link only */
 	return rtw_change_bss_chbw_cmd(adapter, flags
-		, iflbmp_to_ifbmp(iflbmp), iflbmp_to_ifbmp(excl_iflbmp)
+		, IFLBMP_TO_IFBMP(iflbmp), IFLBMP_TO_IFBMP(excl_iflbmp)
 		, req_ch, req_bw, req_offset);
 }
 #endif /* CONFIG_AP_MODE */
@@ -1080,6 +1146,9 @@ u8 rtw_stop_ap_cmd(_adapter  *adapter, u8 flags)
 	struct cmd_priv *pcmdpriv = &adapter->cmdpriv;
 	struct submit_ctx sctx;
 	u8 res = _SUCCESS;
+
+	if (IS_ECSA_RUNNING(adapter))
+		rtw_ap_stop_ecsa_hdl(adapter);
 
 	if (flags & RTW_CMDF_DIRECTLY) {
 		/* no need to enqueue, do the cmd hdl directly and free cmd parameter */
@@ -1240,19 +1309,8 @@ u8 rtw_setstakey_cmd(_adapter *padapter, struct sta_info *sta, u8 key_type, bool
 	else
 		GET_ENCRY_ALGO(psecuritypriv, sta, psetstakey_para->algorithm, _FALSE);
 
-	if ((psetstakey_para->algorithm == _GCMP_256_) || (psetstakey_para->algorithm == _CCMP_256_))
-	{
-#ifdef CONFIG_TDLS
-		/* TDLS_KEY doesn't support 256-bit key length yet */
-		if (key_type == TDLS_KEY) {
-			RTW_WARN("%s: not support 256-bit key length if TDLS\n", __func__);
-			rtw_mfree((u8 *) psetstakey_para, sizeof(struct set_stakey_parm));
-			res = _FAIL;
-			goto exit;
-		}
-#endif
+	if ((psetstakey_para->algorithm == _GCMP_256_) || (psetstakey_para->algorithm == _CCMP_256_)) 
 		key_len = 32;
-	}
 
 	if (key_type == GROUP_KEY) {
 		_rtw_memcpy(&psetstakey_para->key, &psecuritypriv->dot118021XGrpKey[psecuritypriv->dot118021XGrpKeyid].skey, key_len);
@@ -1709,11 +1767,12 @@ exit:
 }
 #endif /* CONFIG_RTW_LED_HANDLED_BY_CMD_THREAD */
 
-u8 rtw_set_csa_cmd(_adapter *adapter)
+u8 rtw_set_csa_cmd(_adapter *adapter, u8 need_discon)
 {
 	struct cmd_obj *cmdobj;
 	struct cmd_priv *cmdpriv = &adapter->cmdpriv;
-	u8	res = _SUCCESS;
+	struct ecsa_control_param *param;
+	u8 res = _SUCCESS;
 
 	cmdobj = rtw_zmalloc(sizeof(struct cmd_obj));
 	if (cmdobj == NULL) {
@@ -1721,7 +1780,15 @@ u8 rtw_set_csa_cmd(_adapter *adapter)
 		goto exit;
 	}
 
-	init_h2fwcmd_w_parm_no_parm_rsp(cmdobj, CMD_SET_CHANSWITCH);
+	param = rtw_zmalloc(sizeof(struct ecsa_control_param));
+	if (param == NULL) {
+		rtw_mfree((u8 *)cmdobj, sizeof(struct cmd_obj));
+		res = _FAIL;
+		goto exit;
+	}
+
+	param->need_disconnect = need_discon;
+	init_h2fwcmd_w_parm_no_rsp(cmdobj, param, CMD_SET_CHANSWITCH);
 	res = rtw_enqueue_cmd(cmdpriv, cmdobj);
 
 exit:
@@ -1802,7 +1869,7 @@ exit:
 	return res;
 }
 
-u8 rtw_tdls_cmd(_adapter *padapter, u8 *addr, u8 option)
+u8 rtw_tdls_cmd(_adapter *padapter, u8 *addr, u8 option, u8 flags)
 {
 	u8 res = _SUCCESS;
 #ifdef CONFIG_TDLS
@@ -1810,6 +1877,7 @@ u8 rtw_tdls_cmd(_adapter *padapter, u8 *addr, u8 option)
 	struct	TDLSoption_param	*TDLSoption;
 	struct	mlme_priv *pmlmepriv = &padapter->mlmepriv;
 	struct	cmd_priv   *pcmdpriv = &padapter->cmdpriv;
+	struct submit_ctx sctx;
 
 	pcmdobj = (struct	cmd_obj *)rtw_zmalloc(sizeof(struct	cmd_obj));
 	if (pcmdobj == NULL) {
@@ -1830,7 +1898,23 @@ u8 rtw_tdls_cmd(_adapter *padapter, u8 *addr, u8 option)
 	TDLSoption->option = option;
 	_rtw_spinunlock(&(padapter->tdlsinfo.cmd_lock));
 	init_h2fwcmd_w_parm_no_rsp(pcmdobj, TDLSoption, CMD_TDLS);
+
+	if (flags & RTW_CMDF_WAIT_ACK) {
+		pcmdobj->sctx = &sctx;
+		rtw_sctx_init(&sctx, 3000);
+	}
+
 	res = rtw_enqueue_cmd(pcmdpriv, pcmdobj);
+
+	if (res == _SUCCESS && (flags & RTW_CMDF_WAIT_ACK)) {
+		rtw_sctx_wait(&sctx, __func__);
+		_rtw_mutex_lock_interruptible(&pcmdpriv->sctx_mutex);
+		if (sctx.status == RTW_SCTX_SUBMITTED)
+			pcmdobj->sctx = NULL;
+		_rtw_mutex_unlock(&pcmdpriv->sctx_mutex);
+		if (sctx.status != RTW_SCTX_DONE_SUCCESS)
+			res = _FAIL;
+	}
 
 exit:
 #endif /* CONFIG_TDLS */
@@ -2658,7 +2742,6 @@ static void dynamic_update_bcn_check(_adapter *padapter)
 void rtw_iface_dynamic_chk_wk_hdl(_adapter *padapter)
 {
 	#ifdef CONFIG_AP_MODE
-	#ifdef CONFIG_ACTIVE_KEEP_ALIVE_CHECK
 	if (MLME_IS_AP(padapter) || MLME_IS_MESH(padapter)) {
 		expire_timeout_chk(padapter);
 		#ifdef CONFIG_RTW_MESH
@@ -2666,13 +2749,13 @@ void rtw_iface_dynamic_chk_wk_hdl(_adapter *padapter)
 			rtw_mesh_peer_status_chk(padapter);
 		#endif
 	}
-	#endif /* CONFIG_ACTIVE_KEEP_ALIVE_CHECK */
 
 	dynamic_update_bcn_check(padapter);
 
 	#endif /* CONFIG_AP_MODE */
 
 	linked_status_chk(padapter, 0);
+	roam_status_chk(padapter, 0);
 	traffic_status_watchdog(padapter, 0);
 
 	/* for debug purpose */
@@ -2731,8 +2814,45 @@ void rtw_dynamic_chk_wk_hdl(_adapter *padapter)
 
 static void rtw_dynamic_chk_idle_wk_hdl(struct dvobj_priv *dvobj)
 {
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	_adapter *adapter = dvobj_get_primary_adapter(dvobj);
+	struct pwrctrl_priv *pwrpriv = adapter_to_pwrctl(adapter);
+	struct mlme_priv *pmlmepriv = &adapter->mlmepriv;
+	u8 pno_scan_interval = PNO_DF_SCAN_INTERVAL; /* sec */
+#endif
+	bool cis_scan_needed;
+
 	/* SW only dynamic/periodic check even when device is idle */
-	rtw_regd_watchdog_hdl(dvobj);
+	cis_scan_needed = rtw_regd_watchdog_hdl(dvobj);
+
+#ifdef CONFIG_80211D
+	if (!rtw_hw_is_init_completed(dvobj)) {
+		if (cis_scan_needed) {
+			/*
+			* ENV BSS scan is needed when device idle (IPS-PWROFF)
+			* leave directly and trigger ENV BSS scan
+			*/
+			#ifdef CONFIG_IPS
+			rtw_ips_ctrl_wk_cmd(dvobj_get_primary_adapter(dvobj), IPS_CTRL_LEAVE_SCAN, -1, RTW_CMDF_DIRECTLY);
+			#endif
+			rtw_cis_scan_idle_check(dvobj_to_rfctl(dvobj));
+		}
+	}
+#endif
+
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	if (rtw_hw_is_init_completed(dvobj))
+		return;
+	if (pwrpriv->pno_inited && pwrpriv->pnlo_info->fast_scan_period != 0)
+		pno_scan_interval = pwrpriv->pnlo_info->fast_scan_period;
+	/* Leave IPS to call rtw_mi_dynamic_check_timer_handlder */
+	if (!is_client_associated_to_ap(adapter) && pwrpriv->pno_inited
+	    && rtw_get_passing_time_ms(pmlmepriv->scan_start_time) >
+	       pno_scan_interval * 1000) {
+		if (_FAIL == rtw_pwr_wakeup(adapter))
+			RTW_WARN("[PNO] power up fail!\n");
+	}
+#endif
 }
 
 u8 rtw_dynamic_chk_idle_wk_cmd(struct dvobj_priv *dvobj, bool direct)
@@ -3232,6 +3352,7 @@ void power_saving_wk_hdl(_adapter *padapter, u8 ips_ctrl_type, u8 *buf)
 		rtw_ps_processor(padapter);
 		break;
 	case IPS_CTRL_LEAVE_SET_MODE:
+	case IPS_CTRL_LEAVE_SCAN:
 		if (rtw_pwr_wakeup(padapter) == _SUCCESS) {
 			if (parm) {
 				if (parm->ips_mode >= 0)
@@ -3361,9 +3482,16 @@ inline u8 rtw_mgnt_tx_cmd(_adapter *adapter, u8 tx_ch, u8 no_cck, const u8 *buf,
 	struct mgnt_tx_parm *mgnt_parm;
 	struct cmd_priv *pcmdpriv = &adapter->cmdpriv;
 	struct submit_ctx sctx;
+	u32 mgnt_parm_sz;
 	u8	res = _SUCCESS;
 
-	mgnt_parm = (struct mgnt_tx_parm *)rtw_zmalloc(sizeof(struct mgnt_tx_parm));
+	if (buf == NULL) {
+		res = _FAIL;
+		goto exit;
+	}
+
+	mgnt_parm_sz = sizeof(struct mgnt_tx_parm) + len;
+	mgnt_parm = (struct mgnt_tx_parm *)rtw_zmalloc(mgnt_parm_sz);
 	if (mgnt_parm == NULL) {
 		res = _FAIL;
 			goto exit;
@@ -3371,7 +3499,7 @@ inline u8 rtw_mgnt_tx_cmd(_adapter *adapter, u8 tx_ch, u8 no_cck, const u8 *buf,
 
 	mgnt_parm->tx_ch = tx_ch;
 	mgnt_parm->no_cck = no_cck;
-	mgnt_parm->buf = buf;
+	_rtw_memcpy(mgnt_parm->buf, buf, len);
 	mgnt_parm->len = len;
 	mgnt_parm->wait_ack = wait_ack;
 
@@ -3379,25 +3507,25 @@ inline u8 rtw_mgnt_tx_cmd(_adapter *adapter, u8 tx_ch, u8 no_cck, const u8 *buf,
 		/* no need to enqueue, do the cmd hdl directly and free cmd parameter */
 		if (H2C_SUCCESS != rtw_mgnt_tx_handler(adapter, (u8 *)mgnt_parm))
 			res = _FAIL;
-		rtw_mfree((u8 *)mgnt_parm, sizeof(*mgnt_parm));
+		rtw_mfree((u8 *)mgnt_parm, mgnt_parm_sz);
 	} else {
 		/* need enqueue, prepare cmd_obj and enqueue */
 		parm = (struct drvextra_cmd_parm *)rtw_zmalloc(sizeof(struct drvextra_cmd_parm));
 		if (parm == NULL) {
-			rtw_mfree((u8 *)mgnt_parm, sizeof(*mgnt_parm));
+			rtw_mfree((u8 *)mgnt_parm, mgnt_parm_sz);
 			res = _FAIL;
 			goto exit;
 		}
 
 		parm->ec_id = MGNT_TX_WK_CID;
 		parm->type = 0;
-		parm->size = sizeof(*mgnt_parm);
+		parm->size = mgnt_parm_sz;
 		parm->pbuf = (u8 *)mgnt_parm;
 
 		cmdobj = (struct cmd_obj *)rtw_zmalloc(sizeof(*cmdobj));
 		if (cmdobj == NULL) {
 			res = _FAIL;
-			rtw_mfree((u8 *)mgnt_parm, sizeof(*mgnt_parm));
+			rtw_mfree((u8 *)mgnt_parm, mgnt_parm_sz);
 			rtw_mfree((u8 *)parm, sizeof(*parm));
 			goto exit;
 		}
@@ -3503,170 +3631,6 @@ exit:
 	return res;
 
 }
-
-#if CONFIG_DFS
-void rtw_dfs_ch_switch_hdl(struct dvobj_priv *dvobj)
-{
-	struct rf_ctl_t *rfctl = dvobj_to_rfctl(dvobj);
-	struct rtw_chset *chset = &rfctl->chset;
-	_adapter *pri_adapter = dvobj_get_primary_adapter(dvobj);
-	struct mlme_ext_priv *pmlmeext = &pri_adapter->mlmeextpriv;
-	u8 ifbmp_m = rtw_mi_get_ap_mesh_ifbmp(pri_adapter);
-	u8 ifbmp_s = rtw_mi_get_ld_sta_ifbmp(pri_adapter);
-	enum band_type req_band;
-	s16 req_ch;
-	u8 req_bw = CHANNEL_WIDTH_20, req_offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
-	u8 csa_ch_valid = _FALSE;
-	u8 need_discon = _FALSE;
-	u32 csa_wait_bcn_ms;
-
-	rtw_hal_macid_sleep_all_used(pri_adapter);
-
-	if (rtw_chset_search_ch(chset, rfctl->csa_ch) >= 0
-		&& !rtw_chset_is_ch_non_ocp(chset, rfctl->csa_ch)
-	) {
-		/* CSA channel available and valid */
-		req_ch = rfctl->csa_ch;
-		RTW_INFO("%s valid CSA ch%u\n", __func__, rfctl->csa_ch);
-		csa_ch_valid = _TRUE;
-	} else if (ifbmp_m) {
-		/* no available or valid CSA channel, having AP/MESH ifaces */
-		req_ch = REQ_CH_NONE;
-		need_discon = _TRUE;
-		RTW_INFO("%s ch sel by AP/MESH ifaces\n", __func__);
-	} else {
-		/* no available or valid CSA channel and no AP/MESH ifaces */
-		if (!IsSupported24G(dvobj_to_regsty(dvobj)->wireless_mode)
-			#ifdef CONFIG_DFS_MASTER
-			|| rfctl->radar_detected
-			#endif
-		)
-			req_ch = 36;
-		else
-			req_ch = 1;
-		need_discon = _TRUE;
-		RTW_INFO("%s switch to ch%d, then disconnect with AP\n", __func__, req_ch);
-	}
-
-	if (!need_discon) {
-		/* fault tolerant for AP */
-		if(rfctl->csa_ch_width == 1 || rfctl->csa_ch_width == 2 || rfctl->csa_ch_width == 3) {
-			if (rtw_get_offset_by_chbw(req_ch, CHANNEL_WIDTH_80, &req_offset)) {
-				/*  always use 80 Mhz to connect if ch/bw/offset is valid */
-				req_bw = CHANNEL_WIDTH_80;
-			} else {
-				req_bw = CHANNEL_WIDTH_20;
-				req_offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
-			}
-		} else if(rfctl->csa_ch_offset == 1) {
-			req_bw = CHANNEL_WIDTH_40;
-			req_offset = HAL_PRIME_CHNL_OFFSET_LOWER;
-		} else if(rfctl->csa_ch_offset == 3) {
-			req_bw = CHANNEL_WIDTH_40;
-			req_offset = HAL_PRIME_CHNL_OFFSET_UPPER;
-		} else{
-			req_bw = CHANNEL_WIDTH_20;
-			req_offset = HAL_PRIME_CHNL_OFFSET_DONT_CARE;
-		}
-		req_band = req_ch > 14 ? BAND_ON_5G : BAND_ON_24G;
-	}
-
-	RTW_INFO("req_ch=%d, req_bw=%d, req_offset=%d, ifbmp_m=0x%02x, ifbmp_s=0x%02x\n"
-		, req_ch, req_bw, req_offset, ifbmp_m, ifbmp_s);
-
-	/* check all STA ifaces status */
-	if (ifbmp_s) {
-		_adapter *iface;
-		int i;
-
-		for (i = 0; i < dvobj->iface_nums; i++) {
-			iface = dvobj->padapters[i];
-			if (!iface || !(ifbmp_s & BIT(iface->iface_id)))
-				continue;
-
-			if (need_discon) {
-				/* CSA channel not available or not valid, then disconnect */
-				set_fwstate(&iface->mlmepriv,  WIFI_OP_CH_SWITCHING);
-				issue_deauth(iface, get_bssid(&iface->mlmepriv), WLAN_REASON_DEAUTH_LEAVING);
-			} else {
-				/* update STA mode ch/bw/offset */
-				iface->mlmeextpriv.cur_channel = req_ch;
-				iface->mlmeextpriv.cur_bwmode = req_bw;
-				iface->mlmeextpriv.cur_ch_offset = req_offset;
-				/* updaet STA mode DSConfig , ap mode will update in rtw_change_bss_chbw_cmd */
-				iface->mlmepriv.cur_network.network.Configuration.DSConfig = req_ch;
-				set_fwstate(&iface->mlmepriv, WIFI_CSA_UPDATE_BEACON);
-
-				#ifdef CONFIG_80211D
-				rtw_csa_update_regulatory(iface, req_band, req_ch);
-				#endif
-			}
-		}
-	}
-
-	if (csa_ch_valid) {
-		if (rtw_chset_is_dfs_chbw(chset, req_ch, req_bw, req_offset))
-			csa_wait_bcn_ms = CAC_TIME_MS + 10000;
-		else
-			csa_wait_bcn_ms = 10000;
-		RTW_INFO("CSA : set csa_wait_bcn_timer to %u ms\n", csa_wait_bcn_ms);
-		_set_timer(&pmlmeext->csa_timer, csa_wait_bcn_ms);
-	}
-
-#ifdef CONFIG_AP_MODE
-	if (ifbmp_m) {
-		u8 execlude = 0;
-
-		if (need_discon)
-			execlude = ifbmp_s;
-		/* trigger channel selection with consideraton of asoc STA ifaces */
-		rtw_change_bss_chbw_cmd(dvobj_get_primary_adapter(dvobj), RTW_CMDF_DIRECTLY
-			, ifbmp_m, execlude, req_ch, REQ_BW_ORI, REQ_OFFSET_NONE);
-	} else
-#endif
-	{
-		/* no AP/MESH iface, switch DFS status and channel directly */
-		rtw_warn_on(req_ch <= 0);
-		#if CONFIG_DFS && CONFIG_IEEE80211_BAND_5GHZ
-		if (need_discon)
-			rtw_dfs_rd_en_dec_on_mlme_act(pri_adapter, NULL, MLME_OPCH_SWITCH, ifbmp_s);
-		else
-			rtw_dfs_rd_en_dec_on_mlme_act(pri_adapter, NULL, MLME_OPCH_SWITCH, 0);
-		#endif
-		LeaveAllPowerSaveModeDirect(pri_adapter);
-		set_channel_bwmode(pri_adapter, req_ch, req_offset, req_bw);
-		/* update union ch/bw/offset for STA only */
-		rtw_mi_update_union_chan_inf(pri_adapter, req_ch, req_offset, req_bw);
-		rtw_rfctl_update_op_mode(rfctl, 0, 0, 0);
-	}
-
-	/* make asoc STA ifaces disconnect */
-	if (ifbmp_s && need_discon) {
-		_adapter *iface;
-		int i;
-
-		for (i = 0; i < dvobj->iface_nums; i++) {
-			iface = dvobj->padapters[i];
-			if (!iface || !(ifbmp_s & BIT(iface->iface_id)))
-				continue;
-			rtw_disassoc_cmd(iface, 0, RTW_CMDF_DIRECTLY);
-			rtw_indicate_disconnect(iface, 0, _FALSE);
-			rtw_free_assoc_resources(iface, _TRUE);
-			rtw_free_network_queue(iface, _TRUE);
-		}
-	}
-
-	rfctl->csa_ch = 0;
-	rfctl->csa_switch_cnt = 0;
-	rfctl->csa_ch_offset = 0;
-	rfctl->csa_ch_width = 0;
-	rfctl->csa_ch_freq_seg0 = 0;
-	rfctl->csa_ch_freq_seg1 = 0;
-
-	rtw_hal_macid_wakeup_all_used(pri_adapter);
-	rtw_mi_os_xmit_schedule(pri_adapter);
-}
-#endif /* CONFIG_DFS */
 
 #ifdef CONFIG_AP_MODE
 
@@ -3991,24 +3955,6 @@ static s32 rtw_mp_cmd_hdl(_adapter *padapter, u8 mp_cmd_id)
 
 	if (mp_cmd_id == MP_START) {
 		if (padapter->registrypriv.mp_mode == 0) {
-#if defined(CONFIG_RTL8822C) && defined(CONFIG_SDIO_HCI)
-			if (pHalData->hw_stype == 0xc) {
-				u16 xtal_sel = 0xffff;
-				u8 status = _SUCCESS;
-
-				phy_set_mac_reg(padapter, 0x1020, BIT26|BIT25|BIT24|BIT23, 0x0);
-				padapter->registrypriv.boffefusemask = 1;
-				status = rtw_efuse_map_read(padapter, 0x108 , 2 , (u8*)&xtal_sel);
-				RTW_INFO(FUNC_ADPT_FMT"Read PG xtalsel: 0x%x \n", FUNC_ADPT_ARG(padapter), xtal_sel);
-
-				if (xtal_sel != 0xF0CD && status == _SUCCESS) {
-					xtal_sel = 0xf0cd;
-					RTW_INFO(FUNC_ADPT_FMT"To PG xtalsel\n", FUNC_ADPT_ARG(padapter));
-					rtw_efuse_map_write(padapter, 0x108, 2, (u8*)&xtal_sel);
-				}
-				padapter->registrypriv.boffefusemask = 0;
-			}
-#endif
 			rtw_intf_stop(padapter);
 			rtw_hal_deinit(padapter);
 			padapter->registrypriv.mp_mode = 1;

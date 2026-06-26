@@ -145,6 +145,8 @@ void rtw_acs_current_info_dump(void *sel, _adapter *adapter);
 void rtw_acs_start(_adapter *adapter);
 void rtw_acs_stop(_adapter *adapter);
 u8 rtw_acs_get_rsni(_adapter *adapter, s8 rcpi, u8 ch);
+#else
+#define IS_ACS_ENABLE(padapter)					_FALSE
 #endif /*CONFIG_RTW_ACS*/
 
 #ifdef CONFIG_BACKGROUND_NOISE_MONITOR

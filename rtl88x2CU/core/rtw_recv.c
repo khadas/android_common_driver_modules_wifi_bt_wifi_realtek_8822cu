@@ -93,7 +93,6 @@ sint _rtw_init_recv_priv(struct recv_priv *precvpriv, _adapter *padapter)
 	precvpriv->sink_udpport = 0;
 	precvpriv->pre_rtp_rxseq = 0;
 	precvpriv->cur_rtp_rxseq = 0;
-	precvpriv->rtp_drop_count = 0;
 
 #ifdef DBG_RX_SIGNAL_DISPLAY_RAW_DATA
 	precvpriv->store_law_data_flag = 1;
@@ -1387,9 +1386,15 @@ int rtw_sta_rx_data_validate_hdr(_adapter *adapter, union recv_frame *rframe, st
 	if (*sta == NULL) {
 		#ifndef CONFIG_CUSTOMER_ALIBABA_GENERAL
 		if (!is_ra_bmc && !IS_RADAR_DETECTED(adapter_to_rfctl(adapter))) {
-			RTW_INFO(FUNC_ADPT_FMT" issue_deauth to "MAC_FMT" with reason(7), unknown TA\n"
-				, FUNC_ADPT_ARG(adapter), MAC_ARG(rattrib->ta));
-			issue_deauth(adapter, rattrib->ta, WLAN_REASON_CLASS3_FRAME_FROM_NONASSOC_STA);
+			if (MLME_IS_LINKING(adapter) == _TRUE &&
+			    _rtw_memcmp(rattrib->ta, mybssid, ETH_ALEN) == _TRUE) {
+				RTW_INFO(FUNC_ADPT_FMT" drop this packet due to under linking with TA: "MAC_FMT"\n"
+					, FUNC_ADPT_ARG(adapter), MAC_ARG(rattrib->ta));
+			} else {
+				RTW_INFO(FUNC_ADPT_FMT" issue_deauth to "MAC_FMT" with reason(7), unknown TA\n"
+					, FUNC_ADPT_ARG(adapter), MAC_ARG(rattrib->ta));
+				issue_deauth(adapter, rattrib->ta, WLAN_REASON_CLASS3_FRAME_FROM_NONASSOC_STA);
+			}
 		}
 		#endif
 		#ifdef DBG_RX_DROP_FRAME
@@ -2983,7 +2988,7 @@ static int rtw_recv_indicatepkt_check(union recv_frame *rframe, u8 *ehdr_pos, u3
 #endif
 
 	if (recvpriv->sink_udpport > 0)
-		rtw_sink_rtp_seq_dbg(adapter, ehdr_pos, rframe->u.hdr.attrib.seq_num);
+		rtw_sink_rtp_seq_dbg(adapter, ehdr_pos);
 
 #ifdef DBG_UDP_PKT_LOSE_11AC
 	#define PAYLOAD_LEN_LOC_OF_IP_HDR 0x10 /*ethernet payload length location of ip header (DA + SA+eth_type+(version&hdr_len)) */
@@ -4441,6 +4446,109 @@ _recv_entry_drop:
 	return ret;
 }
 
+#ifdef DBG_SERVING_AP_RSSI
+static void rtw_signal_stat_dump_row_data(struct signal_stat *signal_stat)
+{
+	int i, s, l;
+	u8 row[256];
+	u8 avg[256];
+
+	i = signal_stat->signal_row_idx ? (signal_stat->signal_row_idx - 1) : ROW_LEN - 1;
+
+	if (signal_stat->signal_row[i] != 0) {
+		memset (row, 0, sizeof(row));
+		memset (avg, 0, sizeof(row));
+		sprintf(row, "[ROW]");
+		sprintf(avg, "[AVG]");
+
+		s = 0;
+		l = signal_stat->signal_row_idx;
+		if (signal_stat->signal_row[signal_stat->signal_row_idx] != 0) {
+			/* round-wrap */
+			s = signal_stat->signal_row_idx + 1; /* next one is the 1'st entry */
+			l = ROW_LEN;
+		}
+
+		for (i = 0; i < l; i++) {
+			sprintf(row + strlen(row), " %2d", signal_stat->signal_row[(s+i)%ROW_LEN]);
+			sprintf(avg + strlen(avg), " %2d", signal_stat->signal_avg[(s+i)%ROW_LEN]);
+
+			if ((i+1)%16 == 0) {
+				printk("%s\n%s\n", row, avg);
+				memset (row, 0, sizeof(row));
+				memset (avg, 0, sizeof(row));
+				sprintf(row, "[ROW]");
+				sprintf(avg, "[AVG]");
+			}
+		}
+
+		if ((i)%16 != 0)
+			printk("%s\n%s\n", row, avg);
+
+		signal_stat->signal_row_idx = 0;
+		memset (signal_stat->signal_row, 0, ROW_LEN);
+		memset (signal_stat->signal_avg, 0, ROW_LEN);
+	}
+}
+#endif
+
+static void rtw_signal_stat_beacon(_adapter *adapter)
+{
+	struct recv_priv *recvpriv = &adapter->recvpriv;
+	struct signal_stat *signal_stat = &recvpriv->signal_strength_beacon;
+
+	u32 tmp_s, tmp_q;
+	u8 avg_signal_strength = 0;
+	u32 num_signal_strength = 0;
+	u8 ratio_pre_stat = 0, ratio_curr_stat = 0, ratio_total = 0, ratio_profile = SIGNAL_STAT_CALC_PROFILE_0;
+
+	if (signal_stat->update_req == 0) { /* update_req is clear, means we got rx */
+		avg_signal_strength = signal_stat->avg_val;
+		num_signal_strength = signal_stat->total_num;
+		/* after avg_vals are accquired, we can re-stat the signal values */
+		signal_stat->update_req = 1;
+	}
+
+	if (num_signal_strength == 0) {
+		if (rtw_get_on_cur_ch_time(adapter) == 0
+		    || rtw_get_passing_time_ms(rtw_get_on_cur_ch_time(adapter)) < 2 * adapter->mlmeextpriv.mlmext_info.bcn_interval
+		   )
+			return;
+	}
+
+	if ((check_fwstate(&adapter->mlmepriv, WIFI_ASOC_STATE) == _FALSE)
+#ifndef CONFIG_SCAN_BACKOP
+		|| (check_fwstate(&adapter->mlmepriv, WIFI_UNDER_SURVEY) == _TRUE)
+#endif
+	)
+		return;
+
+	if (adapter->registrypriv.mp_mode == 1)
+		ratio_profile = SIGNAL_STAT_CALC_PROFILE_2;
+	else if (RTW_SIGNAL_STATE_CALC_PROFILE < SIGNAL_STAT_CALC_PROFILE_MAX)
+		ratio_profile = RTW_SIGNAL_STATE_CALC_PROFILE;
+
+	ratio_pre_stat = signal_stat_calc_profile[ratio_profile][0];
+	ratio_curr_stat = signal_stat_calc_profile[ratio_profile][1];
+	ratio_total = ratio_pre_stat + ratio_curr_stat;
+
+	/* update value of signal_strength, rssi, signal_qual */
+	tmp_s = (ratio_curr_stat * avg_signal_strength + ratio_pre_stat * recvpriv->signal_strength);
+	if (tmp_s % ratio_total)
+		tmp_s = tmp_s / ratio_total + 1;
+	else
+		tmp_s = tmp_s / ratio_total;
+	if (tmp_s > 100)
+		tmp_s = 100;
+
+#ifdef DBG_SERVING_AP_RSSI
+	rtw_signal_stat_dump_row_data(signal_stat);
+	RTW_INFO("%d + %d --> %d\n", recvpriv->beacon_strength, avg_signal_strength, tmp_s);
+#endif
+	recvpriv->beacon_strength = tmp_s;
+	recvpriv->beacon_rssi = (s8)translate_percentage_to_dbm(tmp_s);
+}
+
 #ifdef CONFIG_NEW_SIGNAL_STAT_PROCESS
 static void rtw_signal_stat_timer_hdl(void *ctx)
 {
@@ -4455,6 +4563,8 @@ static void rtw_signal_stat_timer_hdl(void *ctx)
 	u32 num_signal_qual = 0;
 #endif
 	u8 ratio_pre_stat = 0, ratio_curr_stat = 0, ratio_total = 0, ratio_profile = SIGNAL_STAT_CALC_PROFILE_0;
+
+	rtw_signal_stat_beacon(adapter);
 
 	if (adapter->recvpriv.is_signal_dbg) {
 		/* update the user specific value, signal_strength_dbg, to signal_strength, rssi */
@@ -4545,12 +4655,10 @@ set_timer:
 }
 #endif /* CONFIG_NEW_SIGNAL_STAT_PROCESS */
 
-static void rx_process_rssi(_adapter *padapter, union recv_frame *prframe)
+static void rx_process_rssi(_adapter *padapter, union recv_frame *prframe, struct signal_stat *signal_stat)
 {
 	struct rx_pkt_attrib *pattrib = &prframe->u.hdr.attrib;
-#ifdef CONFIG_NEW_SIGNAL_STAT_PROCESS
-	struct signal_stat *signal_stat = &padapter->recvpriv.signal_strength_data;
-#else /* CONFIG_NEW_SIGNAL_STAT_PROCESS */
+#ifndef CONFIG_NEW_SIGNAL_STAT_PROCESS
 	u32 last_rssi, tmp_val;
 #endif /* CONFIG_NEW_SIGNAL_STAT_PROCESS */
 
@@ -4567,6 +4675,13 @@ static void rx_process_rssi(_adapter *padapter, union recv_frame *prframe)
 		signal_stat->total_num++;
 		signal_stat->total_val  += pattrib->phy_info.signal_strength;
 		signal_stat->avg_val = signal_stat->total_val / signal_stat->total_num;
+#ifdef DBG_SERVING_AP_RSSI
+		signal_stat->signal_row[signal_stat->signal_row_idx] =
+			pattrib->phy_info.signal_strength;
+		signal_stat->signal_avg[signal_stat->signal_row_idx] =
+			signal_stat->avg_val;
+		signal_stat->signal_row_idx = (signal_stat->signal_row_idx + 1) % ROW_LEN;
+#endif
 #else /* CONFIG_NEW_SIGNAL_STAT_PROCESS */
 
 		/* Adapter->RxStats.RssiCalculateCnt++;	 */ /* For antenna Test */
@@ -4653,8 +4768,15 @@ static void rx_process_link_qual(_adapter *padapter, union recv_frame *prframe)
 
 void rx_process_phy_info(_adapter *padapter, union recv_frame *rframe)
 {
+	u8 *wlanhdr;
+
+	wlanhdr = get_recvframe_data(rframe);
+
 	/* Check RSSI */
-	rx_process_rssi(padapter, rframe);
+	if (get_frame_sub_type(wlanhdr) == WIFI_BEACON)
+		rx_process_rssi(padapter, rframe, &padapter->recvpriv.signal_strength_beacon);
+
+	rx_process_rssi(padapter, rframe, &padapter->recvpriv.signal_strength_data);
 
 	/* Check PWDB */
 	/* process_PWDB(padapter, rframe); */

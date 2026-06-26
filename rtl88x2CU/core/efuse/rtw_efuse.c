@@ -3306,7 +3306,7 @@ EFUSE_ShadowRead(
 			PADAPTER	pAdapter,
 			u8		Type,
 			u16		Offset,
-			void		*Value)
+			u32		*Value)
 {
 	if (Type == 1)
 		efuse_ShadowRead1Byte(pAdapter, Offset, (u8 *)Value);

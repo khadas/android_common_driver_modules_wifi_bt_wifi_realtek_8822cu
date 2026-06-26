@@ -807,18 +807,12 @@ u8 rtl8822c_read_efuse(PADAPTER adapter)
 #endif
 
 	/* 3. Read Efuse file if necessary */
-#ifdef CONFIG_EFUSE_CONFIG_FILE
-	if (check_phy_efuse_tx_power_info_valid(adapter) == _FALSE) {
-		if (Hal_readPGDataFromConfigFile(adapter) != _SUCCESS)
-			RTW_WARN("%s: invalid phy efuse and read from file fail, will use driver default!!\n", __FUNCTION__);
-#ifdef CONFIG_RTL8822C_XCAP_NEW_POLICY
-		else {
-			f_efuse_xcap_b9 = efuse_map[EEPROM_XTAL_B9_8822C];
-			f_efuse_xcap_110_111 = ((efuse_map[EEPROM_XTAL_111_8822C] << 8) | efuse_map[EEPROM_XTAL_110_8822C]);
-		}
-#endif
+	if (hal_check_alternate_pg_src(adapter)) {
+		#ifdef CONFIG_RTL8822C_XCAP_NEW_POLICY
+		f_efuse_xcap_b9 = efuse_map[EEPROM_XTAL_B9_8822C];
+		f_efuse_xcap_110_111 = ((efuse_map[EEPROM_XTAL_111_8822C] << 8) | efuse_map[EEPROM_XTAL_110_8822C]);
+		#endif
 	}
-#endif /* CONFIG_EFUSE_CONFIG_FILE */
 
 	/* 4. Parse Efuse data */
 	valid = Hal_EfuseParseIDCode(adapter, efuse_map);
@@ -1043,6 +1037,11 @@ static void xmit_status_check(PADAPTER p)
 		psrtpriv->self_dect_case = 4;
 		rtw_hal_sreset_reset(p);
 	}
+/*
+* Empty xmitbuf doesn't mean tx hang. Sometimes
+* Wi-Fi TX retry too many times will cause empty xmitbuf.
+*/
+#if 0
 #ifdef CONFIG_USB_HCI
 	current_time = rtw_get_current_time();
 
@@ -1070,6 +1069,7 @@ static void xmit_status_check(PADAPTER p)
 	}
 	}
 #endif /* CONFIG_USB_HCI */
+#endif
 
 	if (psrtpriv->dbg_trigger_point == SRESET_TGP_XMIT_STATUS) {
 		psrtpriv->dbg_trigger_point = SRESET_TGP_NULL;
@@ -2158,6 +2158,11 @@ static void hw_var_ap_port_switch(_adapter *adapter, u8 mode)
 	u8 ap_nums = 0;
 	_adapter *if_port0 = NULL;
 	int i;
+#ifdef CONFIG_BCN_CNT
+	_adapter *sta_iface = NULL;
+	struct sta_info *sta = NULL;
+	u8 enable =1;
+#endif
 
 	RTW_INFO(ADPT_FMT ": hw_port(%d) will set mode to %d\n", ADPT_ARG(adapter), hw_port, mode);
 #if 0
@@ -2199,6 +2204,23 @@ static void hw_var_ap_port_switch(_adapter *adapter, u8 mode)
 	/* if_port0 switch to hw_port */
 	hw_port_reconfig(adapter, if_port0);
 	RTW_INFO(ADPT_FMT ": Cfg SoftAP mode to hw_port(%d) done\n", ADPT_ARG(adapter), adapter->hw_port);
+
+#ifdef CONFIG_BCN_CNT
+	if (rtw_mi_get_assoced_sta_num(adapter) > 0) {
+		for (i = 0; i < dvobj->iface_nums; i++) {
+			sta_iface = dvobj->padapters[i];
+			if(sta_iface->is_first_ld_sta)
+				break;
+		}
+		sta = rtw_get_stainfo(&sta_iface->stapriv, get_bssid(&sta_iface->mlmepriv));
+		if (sta) {
+#ifdef CONFIG_FW_MULTI_PORT_SUPPORT
+			rtw_hal_set_default_port_id_cmd(sta_iface, sta->cmn.mac_id);
+#endif
+			rtw_hal_set_hwreg(sta_iface, HW_VAR_RX_BCN_CNT, (u8 *)(&enable));
+		}
+	}
+#endif
 
 }
 #endif
@@ -2671,6 +2693,31 @@ u8 rtl8822c_sethwreg(PADAPTER adapter, u8 variable, u8 *val)
 	}
 		break;
 #endif
+
+#ifdef CONFIG_BCN_CNT
+	case HW_VAR_RX_BCN_CNT: {
+		u8 enable = *val;
+		u8 gpio_high_active = 0;
+		u8 gpio_input_en = 0;
+		u8 input_for_low = 0;
+
+		rtw_hal_switch_gpio_wl_ctrl(adapter, BCN_CNT_GPIO_IDX, enable);
+		rtw_hal_set_rx_bcn_cnt(adapter, enable, gpio_high_active, gpio_input_en, input_for_low);
+	}
+		break;
+
+	case HW_VAR_TX_BCN_CNT: {
+		u8 enable = *val;
+		u8 gpio_high_active = 0;
+		u8 gpio_input_en = 0;
+		u8 input_for_low = 0;
+
+		rtw_hal_switch_gpio_wl_ctrl(adapter, BCN_CNT_GPIO_IDX, enable);
+		rtw_hal_set_tx_bcn_cnt(adapter, enable, gpio_high_active, gpio_input_en, input_for_low);
+	}
+		break;
+#endif
+
 	default:
 		ret = SetHwReg(adapter, variable, val);
 		break;

@@ -16,16 +16,35 @@
 
 #include <drv_types.h>
 
+#ifdef CONFIG_EFUSE_CONFIG_FILE
+uint rtw_efuse_file_en_mode = CONFIG_RTW_EFUSE_FILE_EN_MODE;
+module_param(rtw_efuse_file_en_mode, uint, 0644);
+MODULE_PARM_DESC(rtw_efuse_file_en_mode, "efuse file enable mode, 0:disable, 1:prefer HW, 2:prefer SW");
+#endif
+
 #ifdef CONFIG_AP_MODE
 uint rtw_max_ap_assoc_sta = CONFIG_RTW_MAX_AP_ASSOC_STA;
 module_param(rtw_max_ap_assoc_sta, uint, 0644);
 MODULE_PARM_DESC(rtw_max_ap_assoc_sta, "the maximum number of associated STAs of AP mode, 0: not specified");
 #endif /* CONFIG_AP_MODE */
 
+#if defined(CONFIG_RTW_IO_RECORDS) && !CONFIG_RTW_IO_RECORDS_STATIC
+uint rtw_io_records_num = CONFIG_RTW_IO_RECORDS_NUM;
+module_param(rtw_io_records_num, uint, 0644);
+uint rtw_io_records_enable = CONFIG_RTW_IO_RECORDS_ENABLE;
+module_param(rtw_io_records_enable, uint, 0644);
+uint rtw_io_records_loop = CONFIG_RTW_IO_RECORDS_LOOP;
+module_param(rtw_io_records_loop, uint, 0644);
+#endif /* CONFIG_RTW_IO_RECORDS  && !CONFIG_RTW_IO_RECORDS_STATIC */
+
 #ifdef CONFIG_REGD_SRC_FROM_OS
 static uint rtw_regd_src = CONFIG_RTW_REGD_SRC;
 module_param(rtw_regd_src, uint, 0644);
 MODULE_PARM_DESC(rtw_regd_src, "The default regd source selection, 0:RTK_PRIV, 1:OS");
+
+static uint rtw_regd_src_os_11d = CONFIG_RTW_REGD_SRC_OS_11D;
+module_param(rtw_regd_src_os_11d, uint, 0644);
+MODULE_PARM_DESC(rtw_regd_src_os_11d, "If enable 802.11d when regd source is OS, 0:disable, 1:enable");
 #endif
 
 uint rtw_init_regd_always_apply = CONFIG_RTW_INIT_REGD_ALWAYS_APPLY;
@@ -68,9 +87,20 @@ char *rtw_dis_ch_flags = CONFIG_RTW_DIS_CH_FLAGS;
 module_param(rtw_dis_ch_flags, charp, 0644);
 MODULE_PARM_DESC(rtw_dis_ch_flags, "The flags with which channel is to be disabled");
 
+char *rtw_extra_alpha2 = CONFIG_RTW_EXTRA_ALPHA2;
+module_param(rtw_extra_alpha2, charp, 0644);
+MODULE_PARM_DESC(rtw_extra_alpha2, "The extra alpha2 country code which will always apply");
+
 static uint rtw_bcn_hint_valid_ms = CONFIG_RTW_BCN_HINT_VALID_MS;
 module_param(rtw_bcn_hint_valid_ms, uint, 0644);
 MODULE_PARM_DESC(rtw_bcn_hint_valid_ms, "The length of time beacon hint continue");
+
+#if CONFIG_IEEE80211_BAND_6GHZ
+static uint rtw_env = CONFIG_RTW_ENV;
+module_param(rtw_env, uint, 0644);
+MODULE_PARM_DESC(rtw_env, "The default environment setting:"
+	" 0: ANY, 1: INDOOR, 2: OUTDOOR");
+#endif
 
 #ifdef CONFIG_80211D
 static uint rtw_country_ie_slave_en_mode = CONFIG_RTW_COUNTRY_IE_SLAVE_EN_MODE;
@@ -81,8 +111,9 @@ MODULE_PARM_DESC(rtw_country_ie_slave_en_mode, "802.11d country IE slave enable 
 static uint rtw_country_ie_slave_flags = CONFIG_RTW_COUNTRY_IE_SLAVE_FLAGS;
 module_param(rtw_country_ie_slave_flags, uint, 0644);
 MODULE_PARM_DESC(rtw_country_ie_slave_flags, "802.11d country IE slave flags:"
-	" BIT0: take intersection when having multiple received IEs, otherwise choose effected one from received IEs"
-	", BIT1: consider all environment BSSs, otherwise associated BSSs only");
+	" BIT0: deprecated BIT"
+	", BIT1: consider all environment BSSs, otherwise associated BSSs only"
+	", BIT2: consider all environment BSSs with majority selection (implys BIT1)");
 
 static uint rtw_country_ie_slave_en_role = CONFIG_RTW_COUNTRY_IE_SLAVE_EN_ROLE;
 module_param(rtw_country_ie_slave_en_role, uint, 0644);
@@ -92,15 +123,24 @@ static uint rtw_country_ie_slave_en_ifbmp = CONFIG_RTW_COUNTRY_IE_SLAVE_EN_IFBMP
 module_param(rtw_country_ie_slave_en_ifbmp, uint, 0644);
 MODULE_PARM_DESC(rtw_country_ie_slave_en_ifbmp, "802.11d country IE slave enable iface bitmap");
 
+static uint rtw_country_ie_slave_scan_band_bmp = CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_BAND_BMP;
+module_param(rtw_country_ie_slave_scan_band_bmp, uint, 0644);
+MODULE_PARM_DESC(rtw_country_ie_slave_scan_band_bmp, "802.11d country IE slave auto scan band bitmap. BIT0:2G, BIT1:5G, BIT2:6G");
+
 static uint rtw_country_ie_slave_scan_int_ms = CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_INT_MS;
 module_param(rtw_country_ie_slave_scan_int_ms, uint, 0644);
 MODULE_PARM_DESC(rtw_country_ie_slave_scan_int_ms, "802.11d country IE slave auto scan interval in ms to find environment BSSs."
-	" 0: no environment BSS auto scan triggered by driver self");
+	" 0: no auto scan");
+
+static uint rtw_country_ie_slave_scan_urgent_ms = CONFIG_RTW_COUNTRY_IE_SLAVE_SCAN_URGENT_MS;
+module_param(rtw_country_ie_slave_scan_urgent_ms, uint, 0644);
+MODULE_PARM_DESC(rtw_country_ie_slave_scan_urgent_ms, "time in ms when 802.11d country IE slave auto scan is not completed for, urgent scan will be triggered."
+	" 0: no urgent scan");
 #endif
 
 uint rtw_edcca_mode_sel = CONFIG_RTW_EDCCA_MODE_SEL;
 module_param(rtw_edcca_mode_sel, uint, 0644);
-MODULE_PARM_DESC(rtw_edcca_mode_sel, "0:NORMAL, 1:CS, 2:ADPT, 3:CBP, 0xFF:auto");
+MODULE_PARM_DESC(rtw_edcca_mode_sel, "0:NORMAL, 1:CS, 2:ADPT, 3:CBP, 255:auto");
 
 uint rtw_adaptivity_en = CONFIG_RTW_ADAPTIVITY_EN;
 module_param(rtw_adaptivity_en, uint, 0644);
@@ -117,6 +157,10 @@ MODULE_PARM_DESC(rtw_adaptivity_th_l2h_ini, "th_l2h_ini for Adaptivity");
 int rtw_adaptivity_th_edcca_hl_diff = CONFIG_RTW_ADAPTIVITY_TH_EDCCA_HL_DIFF;
 module_param(rtw_adaptivity_th_edcca_hl_diff, int, 0644);
 MODULE_PARM_DESC(rtw_adaptivity_th_edcca_hl_diff, "th_edcca_hl_diff for Adaptivity");
+
+int rtw_adaptivity_idle_probability = 0;
+module_param(rtw_adaptivity_idle_probability, int, 0644);
+MODULE_PARM_DESC(rtw_adaptivity_idle_probability, "rtw_adaptivity_idle_probability");
 
 #ifdef CONFIG_DFS_MASTER
 uint rtw_dfs_region_domain = CONFIG_RTW_DFS_REGION_DOMAIN;
@@ -142,19 +186,31 @@ static inline void rtw_regsty_load_chplan(struct registry_priv *regsty)
 #endif
 }
 
-static inline void rtw_regsty_load_alpha2(struct registry_priv *regsty)
+static void _rtw_regsty_load_alpha2(const char *in, char *out, const char *tag)
 {
-	if (!rtw_country_code || strlen(rtw_country_code) != 2
-		|| (!IS_ALPHA2_WORLDWIDE(rtw_country_code)
-			&& (is_alpha(rtw_country_code[0]) == _FALSE
-				|| is_alpha(rtw_country_code[1]) == _FALSE)
+	if (!in || strlen(in) != 2
+		|| (!IS_ALPHA2_WORLDWIDE(in)
+			&& (is_alpha(in[0]) == _FALSE
+				|| is_alpha(in[1]) == _FALSE)
 			)
 	) {
-		if (rtw_country_code && rtw_country_code[0] != '\0')
-			RTW_ERR("%s discard rtw_country_code not in alpha2 or \"%s\"\n", __func__, WORLDWIDE_ALPHA2);
-		SET_UNSPEC_ALPHA2(regsty->alpha2);
-	} else
-		_rtw_memcpy(regsty->alpha2, rtw_country_code, 2);
+		if (in && in[0] != '\0')
+			RTW_ERR("%s discard %s not in alpha2 or \"%s\"\n", __func__, tag, WORLDWIDE_ALPHA2);
+		SET_UNSPEC_ALPHA2(out);
+	} else {
+		if (IS_ALPHA2_WORLDWIDE(in))
+			_rtw_memcpy(out, WORLDWIDE_ALPHA2, 2);
+		else {
+			out[0] = alpha_to_upper(in[0]);
+			out[1] = alpha_to_upper(in[1]);
+		}
+	}
+}
+
+static void rtw_regsty_load_alpha2(struct registry_priv *regsty)
+{
+	_rtw_regsty_load_alpha2(rtw_country_code, regsty->alpha2, "rtw_country_code");
+	_rtw_regsty_load_alpha2(rtw_extra_alpha2, regsty->extra_alpha2, "rtw_extra_alpha2");
 }
 
 static void rtw_regsty_load_addl_ch_disable_conf(struct registry_priv *regsty)
@@ -198,6 +254,18 @@ static void rtw_regsty_load_addl_ch_disable_conf(struct registry_priv *regsty)
 #endif
 }
 
+static inline void rtw_regsty_load_env_settings(struct registry_priv *regsty)
+{
+#if CONFIG_IEEE80211_BAND_6GHZ
+	regsty->env = (u8)rtw_env;
+	if (regsty->env >= RTW_ENV_NUM) {
+		RTW_WARN("%s invalid rtw_env(%u), set to %s\n", __func__
+			, regsty->env, env_str(RTW_ENV_ANY));
+		regsty->env = RTW_ENV_ANY;
+	}
+#endif
+}
+
 #ifdef CONFIG_80211D
 static inline void rtw_regsty_load_country_ie_slave_settings(struct registry_priv *regsty)
 {
@@ -205,14 +273,16 @@ static inline void rtw_regsty_load_country_ie_slave_settings(struct registry_pri
 	regsty->country_ie_slave_flags = rtw_country_ie_slave_flags;
 	regsty->country_ie_slave_en_role = rtw_country_ie_slave_en_role;
 	regsty->country_ie_slave_en_ifbmp = rtw_country_ie_slave_en_ifbmp;
+	regsty->country_ie_slave_scan_band_bmp = rtw_country_ie_slave_scan_band_bmp;
 	regsty->country_ie_slave_scan_int_ms = rtw_country_ie_slave_scan_int_ms;
+	regsty->country_ie_slave_scan_urgent_ms = rtw_country_ie_slave_scan_urgent_ms;
 }
 #endif
 
 static void rtw_regsty_load_edcca_mode_settings(struct registry_priv *regsty)
 {
 	regsty->edcca_mode_sel = (u8)rtw_edcca_mode_sel;
-	if (regsty->edcca_mode_sel < RTW_EDCCA_MODE_NUM || regsty->edcca_mode_sel == RTW_EDCCA_AUTO) {
+	if (RTW_EDCCA_MODE_SEL_VALID(regsty->edcca_mode_sel)) {
 		if (regsty->edcca_mode_sel == RTW_EDCCA_NORM) {
 			/* consider old interfaces */
 			if (rtw_adaptivity_en == RTW_ADAPTIVITY_EN_ENABLE) {
@@ -257,6 +327,10 @@ uint rtw_load_registry(_adapter *adapter)
 	uint status = _SUCCESS;
 	struct registry_priv  *registry_par = &adapter->registrypriv;
 
+#ifdef CONFIG_EFUSE_CONFIG_FILE
+	registry_par->efuse_file_en_mode = (u8)rtw_efuse_file_en_mode;
+#endif
+
 #ifdef CONFIG_AP_MODE
 	registry_par->max_ap_assoc_sta = (u8)rtw_max_ap_assoc_sta;
 #endif /* CONFIG_AP_MODE */
@@ -270,6 +344,7 @@ uint rtw_load_registry(_adapter *adapter)
 		RTW_WARN("%s invalid rtw_regd_src(%u), use REGD_SRC_RTK_PRIV instead\n", __func__, rtw_regd_src);
 		registry_par->regd_src = REGD_SRC_RTK_PRIV;
 	}
+	registry_par->regd_src_os_11d = !!rtw_regd_src_os_11d;
 #endif
 	registry_par->init_regd_always_apply = !!rtw_init_regd_always_apply;
 	registry_par->user_regd_always_apply = !!rtw_user_regd_always_apply;
@@ -277,6 +352,7 @@ uint rtw_load_registry(_adapter *adapter)
 	rtw_regsty_load_chplan(registry_par);
 	rtw_regsty_load_addl_ch_disable_conf(registry_par);
 	registry_par->bcn_hint_valid_ms = rtw_bcn_hint_valid_ms;
+	rtw_regsty_load_env_settings(registry_par);
 #ifdef CONFIG_80211D
 	rtw_regsty_load_country_ie_slave_settings(registry_par);
 #endif
@@ -288,27 +364,11 @@ uint rtw_load_registry(_adapter *adapter)
 	return status;
 }
 
-static void rtw_cfg_edcca_mode_msg(void *sel, _adapter *adapter)
-{
-	struct registry_priv *regsty = &adapter->registrypriv;
-
-	RTW_PRINT_SEL(sel, "RTW_EDCCA_");
-	if (regsty->edcca_mode_sel == RTW_EDCCA_AUTO)
-		_RTW_PRINT_SEL(sel, "AUTO\n");
-	else
-		_RTW_PRINT_SEL(sel, "%s\n", rtw_edcca_mode_str(regsty->edcca_mode_sel));
-}
-
 void rtw_cfg_adaptivity_config_msg(void *sel, _adapter *adapter)
 {
-	rtw_odm_adaptivity_ver_msg(sel, adapter);
-	rtw_cfg_edcca_mode_msg(sel, adapter);
-}
-
-bool rtw_cfg_adaptivity_needed(_adapter *adapter)
-{
 	struct registry_priv *regsty = &adapter->registrypriv;
 
-	return regsty->edcca_mode_sel != RTW_EDCCA_NORM;
+	rtw_edcca_mode_sel_msg(sel, adapter_to_dvobj(adapter));
+	RTW_PRINT_SEL(sel, "adaptivity_idle_probability = %u\n", regsty->adaptivity_idle_probability);
 }
 

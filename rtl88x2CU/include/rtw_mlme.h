@@ -15,12 +15,15 @@
 #ifndef __RTW_MLME_H_
 #define __RTW_MLME_H_
 
+#ifdef CONFIG_PNO_DRV_SCHED_SCAN
+	#define PNO_DF_SCAN_INTERVAL	10
+	#define PNO_LAST_SCAN_EXP_TIME	10
+#endif
 
 #define	MAX_BSS_CNT	128
 /* #define   MAX_JOIN_TIMEOUT	2000 */
 /* #define   MAX_JOIN_TIMEOUT	2500 */
 #define   MAX_JOIN_TIMEOUT	6500
-#define   PS_ANNC_DRV_RETRY_INT_MS	30
 
 /*	Commented by Albert 20101105
  *	Increase the scanning timeout because of increasing the SURVEY_TO value. */
@@ -43,7 +46,7 @@
 #define WIFI_MESH_STATE				0x00000200
 #define WIFI_STA_ALIVE_CHK_STATE		0x00000400
 #define WIFI_UNDER_SURVEY			0x00000800 /* under site surveying */
-/*#define WIFI_UNDEFINED_STATE			0x00001000*/
+#define WIFI_REGU_FORBID			0x00001000
 /*#define WIFI_UNDEFINED_STATE			0x00002000*/
 /*#define WIFI_UNDEFINED_STATE			0x00004000*/
 /*#define WIFI_UNDEFINED_STATE			0x00008000*/
@@ -79,6 +82,16 @@ void rtw_wfd_st_switch(struct sta_info *sta, bool on);
 
 #define MLME_STATE(adapter) get_fwstate(&((adapter)->mlmepriv))
 #define CHK_MLME_STATE(adapter, state) check_fwstate(&((adapter)->mlmepriv), (state))
+#define SET_MLME_STATE(adapter, state) set_fwstate(&((adapter)->mlmepriv), (state))
+#define CLR_MLME_STATE(adapter, state) clr_fwstate(&((adapter)->mlmepriv), (state))
+#define _CLR_MLME_STATE_(adapter, state) _clr_fwstate_(&((adapter)->mlmepriv), (state))
+
+/* this driver has only one adapter link */
+#define LINK_MLME_STATE(adapter_link) MLME_STATE((adapter_link)->adapter)
+#define CHK_LINK_MLME_STATE(adapter_link, state) CHK_MLME_STATE((adapter_link)->adapter, (state))
+#define SET_LINK_MLME_STATE(adapter_link, state) SET_MLME_STATE((adapter_link)->adapter, (state))
+#define CLR_LINK_MLME_STATE(adapter_link, state) CLR_MLME_STATE((adapter_link)->adapter, (state))
+#define _CLR_LINK_MLME_STATE_(adapter_link, state) _CLR_MLME_STATE_((adapter_link)->adapter, (state))
 
 #define MLME_IS_NULL(adapter) CHK_MLME_STATE(adapter, WIFI_NULL_STATE)
 #define MLME_IS_STA(adapter) CHK_MLME_STATE(adapter, WIFI_STATION_STATE)
@@ -106,6 +119,13 @@ void rtw_wfd_st_switch(struct sta_info *sta, bool on);
 #define MLME_IS_ASOC(adapter) CHK_MLME_STATE(adapter, WIFI_ASOC_STATE)
 #define MLME_IS_OPCH_SW(adapter) CHK_MLME_STATE(adapter, WIFI_OP_CH_SWITCHING)
 #define MLME_IS_WPS(adapter) CHK_MLME_STATE(adapter, WIFI_UNDER_WPS)
+#define MLME_IS_REGU_FORBID(adapter) CHK_MLME_STATE(adapter, WIFI_REGU_FORBID)
+
+#define LINK_MLME_IS_SCAN(adapter_link) CHK_LINK_MLME_STATE(adapter_link, WIFI_UNDER_SURVEY)
+#define LINK_MLME_IS_ASOC(adapter_link) CHK_LINK_MLME_STATE(adapter_link, WIFI_ASOC_STATE)
+#define LINK_MLME_IS_OPCH_SW(adapter_link) CHK_LINK_MLME_STATE(adapter_link, WIFI_OP_CH_SWITCHING)
+#define LINK_MLME_IS_CSA_UPBCN(adapter_link) CHK_LINK_MLME_STATE(adapter_link, WIFI_CSA_UPDATE_BEACON)
+#define LINK_MLME_IS_REGU_FORBID(adapter_link) CHK_LINK_MLME_STATE(adapter_link, WIFI_REGU_FORBID)
 
 #ifdef CONFIG_IOCTL_CFG80211
 #define MLME_IS_ROCH(adapter) (rtw_cfg80211_get_is_roch(adapter) == _TRUE)
@@ -119,7 +139,7 @@ void rtw_wfd_st_switch(struct sta_info *sta, bool on);
 #define MLME_IS_MGMT_TX(adapter) 0
 #endif
 
-#define MLME_STATE_FMT "%s%s%s%s%s%s%s%s%s%s%s%s"
+#define MLME_STATE_FMT "%s%s%s%s%s%s%s%s%s%s%s%s%s"
 #define MLME_STATE_ARG(adapter) \
 	MLME_IS_STA((adapter)) ? (MLME_IS_GC((adapter)) ? " GC" : " STA") : \
 	MLME_IS_AP((adapter)) ? (MLME_IS_GO((adapter)) ? " GO" : " AP") : \
@@ -135,6 +155,7 @@ void rtw_wfd_st_switch(struct sta_info *sta, bool on);
 	MLME_IS_LINKING((adapter)) ? " LINKING" : "", \
 	MLME_IS_ASOC((adapter)) ? " ASOC" : "", \
 	MLME_IS_OPCH_SW((adapter)) ? " OPCH_SW" : "", \
+	MLME_IS_REGU_FORBID((adapter)) ? " REGU_FORBID" : "", \
 	MLME_IS_WPS((adapter)) ? " WPS" : "", \
 	MLME_IS_ROCH((adapter)) ? " ROCH" : "", \
 	MLME_IS_MGMT_TX((adapter)) ? " MGMT_TX" : "", \
@@ -176,6 +197,7 @@ enum dot11AuthAlgrthmNum {
 	dot11AuthAlgrthm_WAPI,
 	dot11AuthAlgrthm_MaxNum
 };
+
 
 /**
  * enum mlme_auth_type - AuthenticationType
@@ -543,6 +565,7 @@ enum {
 	RTW_ROAM_ON_EXPIRED = BIT0,
 	RTW_ROAM_ON_RESUME = BIT1,
 	RTW_ROAM_ACTIVE = BIT2,
+	RTW_ROAM_QUICK_SCAN = BIT3
 };
 
 #define UNASOC_STA_SRC_RX_BMC		0
@@ -597,8 +620,10 @@ struct mlme_priv {
 	u8	to_join; /* flag */
 	u16 join_status;
 #ifdef CONFIG_LAYER2_ROAMING
+	u8 roam_scan_order[4];
 	u8 to_roam; /* roaming trying times */
 	struct wlan_network *roam_network; /* the target of active roam */
+	struct wlan_network *roam_scan_candidate; /* store while scan */
 	u8 roam_flags;
 	u8 roam_rssi_diff_th; /* rssi difference threshold for active scan candidate selection */
 	u32 roam_scan_int; 		/* scan interval for active roam (Unit:2 second)*/
@@ -607,6 +632,7 @@ struct mlme_priv {
 	u8 roam_rssi_threshold;
 	systime last_roaming;
 	bool need_to_roam;
+	bool roam_buf_pkt;
         _lock   clnt_auth_lock;        /* protect the join operation in rx_tasklet & cmd_thread */
 #endif
 
@@ -627,9 +653,6 @@ struct mlme_priv {
 
 	struct wlan_network	cur_network;
 	struct wlan_network *cur_network_scanned;
-#if defined(CONFIG_CONCURRENT_MODE) && defined(CONFIG_AP_MODE)
-	struct wlan_network candidate_network;
-#endif
 
 	/* bcn check info */
 	struct beacon_keys cur_beacon_keys; /* save current beacon keys */
@@ -648,8 +671,6 @@ struct mlme_priv {
 #endif
 
 	/* uint wireless_mode; no used, remove it */
-
-	u32	auto_scan_int_ms;
 
 	_timer assoc_timer;
 
@@ -709,7 +730,6 @@ struct mlme_priv {
 	RT_LINK_DETECT_T	LinkDetectInfo;
 
 	u8	acm_mask; /* for wmm acm mask */
-	RT_SCAN_TYPE	scan_mode; /* active: 1, passive: 0 */
 
 	u8 *wps_probe_req_ie;
 	u32 wps_probe_req_ie_len;
@@ -761,11 +781,6 @@ struct mlme_priv {
 #if defined(CONFIG_AP_MODE) && defined (CONFIG_NATIVEAP_MLME)
 	/* u8 *wps_probe_req_ie; */
 	/* u32 wps_probe_req_ie_len; */
-
-	u8 *beacon_head_ie;
-	u32 beacon_head_ie_len;
-	u8 *beacon_tail_ie;
-	u32 beacon_tail_ie_len;
 
 	u8 *wps_beacon_ie;
 	u32 wps_beacon_ie_len;
@@ -875,11 +890,6 @@ struct mlme_priv {
 		_set_timer(&(mlme)->scan_to_timer, (ms)); \
 	} while (0)
 
-#define rtw_mlme_set_auto_scan_int(adapter, ms) \
-	do { \
-		adapter->mlmepriv.auto_scan_int_ms = ms; \
-	} while (0)
-
 #ifdef CONFIG_ACTIVE_TPC_REPORT
 #define MLME_ACTIVE_TPC_REPORT(mlme) (mlme->active_tpc_report)
 #else
@@ -893,8 +903,12 @@ struct mlme_priv {
 #define RTW_AUTO_SCAN_REASON_ROAM_ACTIVE	BIT3
 #define RTW_AUTO_SCAN_REASON_MESH_OFFCH_CAND	BIT4
 #define RTW_AUTO_SCAN_REASON_CIS_ENV_BSS	BIT5
+#define RTW_AUTO_SCAN_REASON_PNO		BIT6
 
-void rtw_mlme_reset_auto_scan_int(_adapter *adapter, u8 *reason);
+/* special auto scan interval values */
+#define RTW_ASCAN_INT_NONE	0	/* don't do auto scan */
+#define RTW_ASCAN_INT_URGENT	1	/* will ignore busy status */
+#define RTW_ASCAN_INT_ASAP	2	/* will blocked by busy status */
 
 #ifdef CONFIG_AP_MODE
 
@@ -1029,7 +1043,6 @@ __inline static void set_scanned_network_val(struct mlme_priv *pmlmepriv, sint v
 }
 
 extern u16 rtw_get_capability(WLAN_BSSID_EX *bss);
-extern bool rtw_update_scanned_network(_adapter *adapter, WLAN_BSSID_EX *target);
 void dump_scanned_queue(void *sel, _adapter *adapter);
 extern void rtw_disconnect_hdl_under_linked(_adapter *adapter, struct sta_info *psta, u8 free_assoc);
 extern void rtw_generate_random_ibss(u8 *pibss);
@@ -1044,7 +1057,7 @@ extern void rtw_indicate_disconnect(_adapter *adapter, u16 reason, u8 locally_ge
 extern void rtw_indicate_connect(_adapter *adapter);
 void rtw_indicate_scan_done(_adapter *padapter, bool aborted);
 
-void rtw_drv_scan_by_self(_adapter *padapter, u8 reason);
+u8 rtw_drv_scan_by_self(_adapter *padapter, u8 reason, bool urgent);
 void rtw_scan_wait_completed(_adapter *adapter);
 u32 rtw_scan_abort_timeout(_adapter *adapter, u32 timeout_ms);
 void rtw_scan_abort_no_wait(_adapter *adapter);
@@ -1106,6 +1119,8 @@ void rtw_set_scan_deny(_adapter *adapter, u32 ms);
 #define rtw_clear_scan_deny(adapter) do {} while (0)
 #define rtw_set_scan_deny(adapter, ms) do {} while (0)
 #endif
+int rtw_check_roaming_candidate(struct mlme_priv *mlme,
+	struct wlan_network **candidate, struct wlan_network *competitor);
 
 void rtw_free_mlme_priv_ie_data(struct mlme_priv *pmlmepriv);
 
@@ -1137,6 +1152,7 @@ u8 rtw_adapter_link_get_id(struct _ADAPTER_LINK *alink);
 extern sint rtw_if_up(_adapter *padapter);
 
 sint rtw_linked_check(_adapter *padapter);
+#define rtw_linked_check_alink(alink) rtw_linked_check((alink)->adapter) /* this driver has single link only */
 
 u8 *rtw_get_capability_from_ie(u8 *ie);
 u8 *rtw_get_timestampe_from_ie(u8 *ie);
@@ -1220,6 +1236,10 @@ void rtw_sta_media_status_rpt(_adapter *adapter, struct sta_info *sta, bool conn
 u8 rtw_sta_media_status_rpt_cmd(_adapter *adapter, struct sta_info *sta, bool connected);
 void rtw_sta_media_status_rpt_cmd_hdl(_adapter *adapter, struct sta_media_status_rpt_cmd_parm *parm);
 void rtw_sta_traffic_info(void *sel, _adapter *adapter);
+
+#ifdef CONFIG_BCN_CNT
+void rtw_reset_bcn_cnt_info(_adapter *adapter);
+#endif
 
 #define GET_ARP_HTYPE(_arp)	BE_BITS_TO_2BYTE(((u8 *)(_arp)) + 0, 0, 16)
 #define GET_ARP_PTYPE(_arp)	BE_BITS_TO_2BYTE(((u8 *)(_arp)) + 2, 0, 16)

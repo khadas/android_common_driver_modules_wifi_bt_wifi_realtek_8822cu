@@ -185,6 +185,27 @@ char *rm_en_cap_name(enum rm_cap_en en)
 	return "unknown";
 }
 
+void _dump_buf(u8 *ptr, u32 len, const char *caller)
+{
+#if (RM_MORE_DBG_MSG)
+	u8 str[128];
+	int i;
+
+	printk("%s()len=%d\n",caller ,len);
+	memset(str, 0, sizeof(str));
+	for (i=0;i<len;i++) {
+		sprintf(str+strlen(str),"%02x ",*ptr++);
+		if ((i+1)%16==0) {
+			printk("%s\n",str);
+			memset(str, 0, sizeof(str));
+		}
+	}
+	if ((i+1)%16!=0)
+		printk("%s\n",str);
+#endif
+}
+#define dump_buf(a, b) _dump_buf(a, b, __func__)
+
 int rm_en_cap_chk_and_set(struct rm_obj *prm, enum rm_cap_en en)
 {
 	int idx;
@@ -195,7 +216,7 @@ int rm_en_cap_chk_and_set(struct rm_obj *prm, enum rm_cap_en en)
 		return _FALSE;
 
 	idx = en / 8;
-	cap = prm->psta->padapter->rmpriv.rm_en_cap_def[idx];
+	cap = prm->adapter->rmpriv.rm_en_cap_def[idx];
 
 	if (!(cap & BIT(en - (idx*8)))) {
 		RTW_INFO("RM: %s incapable\n",rm_en_cap_name(en));
@@ -219,8 +240,10 @@ u8 rm_add_nb_req(_adapter *padapter, struct sta_info *psta)
 	}
 
 	prm->psta = psta;
+	prm->adapter = padapter;
 	prm->q.category = RTW_WLAN_CATEGORY_RADIO_MEAS;
 	prm->q.diag_token = rm_gen_dialog_token(padapter);
+	prm->p.diag_token = prm->q.diag_token;
 	prm->q.m_token = rm_gen_meas_token(padapter);
 	prm->rmid = rm_gen_rmid(padapter, prm, RM_MASTER);
 
@@ -304,7 +327,7 @@ int issue_null_reply(struct rm_obj *prm)
 {
 	int len=0, my_len;
 	u8 *pframe, m_mode;
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct pkt_attrib *pattr;
 	struct xmit_frame *pmgntframe;
 	struct xmit_priv *pxmitpriv = &(padapter->xmitpriv);
@@ -362,7 +385,7 @@ int issue_null_reply(struct rm_obj *prm)
 
 int ready_for_scan(struct rm_obj *prm)
 {
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	u8 ssc_chk;
 
 	if (!rtw_is_adapter_up(padapter))
@@ -432,14 +455,14 @@ int rm_sitesurvey(struct rm_obj *prm)
 	_rtw_memcpy(&(parm->ssid[0]), &prm->q.opt.bcn.ssid, IW_ESSID_MAX_SIZE);
 
 	parm->ssid_num = 1;
-	parm->scan_mode = prm->q.m_mode;
+	parm->scan_mode = prm->q.scan_mode;
 	parm->ch_num = meas_ch_amount;
 	parm->igi = 0;
 	parm->token = prm->rmid;
 	parm->duration = prm->q.meas_dur;
 	/* parm.bw = BW_20M; */
 
-	rtw_sitesurvey_cmd(prm->psta->padapter, parm);
+	rtw_sitesurvey_cmd(prm->adapter, parm);
 	rtw_mfree(parm, sizeof(struct sitesurvey_parm));
 	return _SUCCESS;
 }
@@ -588,11 +611,18 @@ static int rm_parse_bcn_req_s_elem(struct rm_obj *prm, u8 *pbody, int req_len)
 #else
 			prm->q.opt.bcn.rep_detail = pbody[p+2];
 #endif
-			popt_id[prm->q.opt.bcn.opt_id_num++] = pbody[p];
 
 #if (RM_MORE_DBG_MSG)
 			RTW_INFO("RM: report_detail=%d\n",
 				prm->q.opt.bcn.rep_detail);
+#endif
+			break;
+
+		case bcn_req_last_bcn_rpt_ind:
+			prm->q.opt.bcn.rep_last_bcn_ind = pbody[p+2];
+#if (RM_MORE_DBG_MSG)
+			RTW_INFO("RM: bcn_req_last_bcn_rpt_ind=%d\n",
+				prm->q.opt.bcn.rep_last_bcn_ind);
 #endif
 			break;
 
@@ -661,9 +691,10 @@ static int rm_parse_meas_req(struct rm_obj *prm, u8 *pbody)
 	int p; /* position */
 	int req_len;
 
-
 	req_len = (int)pbody[1];
 	p = 5;
+
+	dump_buf(pbody, req_len + 2);
 
 	prm->q.op_class = pbody[p++];
 	prm->q.ch_num = pbody[p++];
@@ -678,7 +709,7 @@ static int rm_parse_meas_req(struct rm_obj *prm, u8 *pbody)
 		 * 1: active
 		 * 2: bcn_table
 		 */
-		prm->q.m_mode = pbody[p++];
+		prm->q.scan_mode = pbody[p++];
 
 		/* BSSID */
 		_rtw_memcpy(&(prm->q.bssid), &pbody[p], 6);
@@ -743,6 +774,7 @@ int rm_recv_radio_mens_req(_adapter *padapter,
 	}
 
 	prm->psta = psta;
+	prm->adapter = padapter;
 	prm->q.diag_token = pdiag_body[2];
 	prm->q.rpt = le16_to_cpu(*(u16*)(&pdiag_body[3]));
 
@@ -752,6 +784,9 @@ int rm_recv_radio_mens_req(_adapter *padapter,
 	prm->q.m_mode = pmeas_body[3];
 	prm->q.m_type = pmeas_body[4];
 	prm->rmid = rm_gen_rmid(padapter, prm, RM_SLAVE);
+
+	if (prm->rmid == 0)
+		return _FALSE;
 
 	RTW_INFO("RM: rmid=%x, bssid " MAC_FMT "\n", prm->rmid,
 		MAC_ARG(prm->psta->cmn.mac_addr));
@@ -770,7 +805,7 @@ int rm_recv_radio_mens_req(_adapter *padapter,
 	switch (prm->q.m_type) {
 	case bcn_req:
 		RTW_INFO("RM: recv beacon_request\n");
-		switch (prm->q.m_mode) {
+		switch (prm->q.scan_mode) {
 		case bcn_req_passive:
 			rm_en_cap_chk_and_set(prm, RM_BCN_PASSIVE_MEAS_CAP_EN);
 			break;
@@ -847,7 +882,7 @@ int rm_recv_radio_mens_rep(_adapter *padapter,
 	if (prm == NULL) {
 		/* not belong to us, report to upper */
 #ifdef CONFIG_IOCTL_CFG80211
-		rtw_cfg80211_rx_rrm_action(psta->padapter, precv_frame);
+		rtw_cfg80211_rx_rrm_action(padapter, precv_frame);
 #endif
 		return _TRUE;
 	}
@@ -914,6 +949,7 @@ int rm_recv_link_mens_req(_adapter *padapter,
 	}
 
 	prm->psta = psta;
+	prm->adapter = padapter;
 	prm->q.action_code = pdiag_body[1];
 	prm->q.diag_token = pdiag_body[2];
 
@@ -961,7 +997,7 @@ int rm_recv_link_mens_rep(_adapter *padapter,
 	if (prm == NULL) {
 		/* not belong to us, report to upper */
 #ifdef CONFIG_IOCTL_CFG80211
-		rtw_cfg80211_rx_rrm_action(psta->padapter, precv_frame);
+		rtw_cfg80211_rx_rrm_action(padapter, precv_frame);
 #endif
 		return _TRUE;
 	}
@@ -1009,7 +1045,7 @@ int rm_radio_mens_nb_rep(_adapter *padapter,
 	if (prm == NULL) {
 		/* not belong to us, report to upper */
 #ifdef CONFIG_IOCTL_CFG80211
-		rtw_cfg80211_rx_rrm_action(psta->padapter, precv_frame);
+		rtw_cfg80211_rx_rrm_action(padapter, precv_frame);
 #endif
 		return _TRUE;
 	}
@@ -1124,32 +1160,68 @@ exit:
 	return ret;
 }
 
-static u8 *rm_gen_bcn_detail_elem(_adapter *padapter, u8 *pframe,
-	struct rm_obj *prm, struct wlan_network *pnetwork,
-	unsigned int *fr_len)
+static u8 *rm_gen_bcn_detail_2_elem(_adapter *padapter, u8 *pframe, u8 frag_id,
+	struct rm_obj *prm, u8 **pie, u32 *ie_len, unsigned int *fr_len)
 {
-	WLAN_BSSID_EX *pbss = &pnetwork->network;
-	unsigned int my_len;
+	u32 frag_max_len = 255 - *fr_len - 4; /* 4: frag_id */
+	int len = *ie_len;
+	u8 slen = 0, frag_len = 0, more = 0;
+	u8 *ies = *pie;
+	u8 id, val8;
+
+	if (prm->q.opt.bcn.rep_last_bcn_ind)
+		frag_max_len -= 3;
+
+	/* report_detail = 2 */
+	if (frag_id == 0) {
+		frag_len += _FIXED_IE_LENGTH_;
+		len -= _FIXED_IE_LENGTH_;
+	}
+
+	while (len >= 0) {
+
+		id = ies[frag_len];
+		slen = (unsigned int)ies[frag_len + 1] + 2;
+
+		if ((frag_len + slen) >= frag_max_len ||
+		    frag_len == *ie_len) {
+			/* ID */
+			val8 = 1; /* reported frame body */
+			pframe = rtw_set_fixed_ie(pframe, 1, &val8, fr_len);
+
+			/* LEN */
+			pframe = rtw_set_fixed_ie(pframe, 1, &frag_len, fr_len);
+
+			/* frame body */
+			pframe = rtw_set_fixed_ie(pframe, frag_len, ies, fr_len);
+
+			goto done;
+		}
+
+		len -= slen;
+		frag_len += slen;
+	}
+done:
+	*pie = ies + frag_len;
+
+	if (len > 0)
+		*ie_len = len; /* remain len */
+	else
+		*ie_len = 0;
+
+	return pframe;
+}
+
+static u8 *rm_gen_bcn_detail_1_elem(_adapter *padapter, u8 *pframe, u8 frag_id,
+	struct rm_obj *prm, u8 **ies, u32 *ie_len, unsigned int *fr_len)
+{
+	unsigned int my_len = 0;
 	int j = 0, k, len;
 	u8 *plen;
 	u8 *ptr;
 	u8 val8, eid;
 
-
-	my_len = 0;
-	/* Reporting Detail values
-	 * 0: No fixed length fields or elements
-	 * 1: All fixed length fields and any requested elements
-	 *    in the Request info element if present
-	 * 2: All fixed length fields and elements
-	 * 3-255: Reserved
-	 */
-
-	/* report_detail = 0 */
-	if (prm->q.opt.bcn.rep_detail == 0
-		|| prm->q.opt.bcn.rep_detail > 2) {
-		return pframe;
-	}
+	/* report_detail = 1 */
 
 	/* ID */
 	val8 = 1; /* 1:reported frame body */
@@ -1159,17 +1231,10 @@ static u8 *rm_gen_bcn_detail_elem(_adapter *padapter, u8 *pframe,
 	val8 = 0;
 	pframe = rtw_set_fixed_ie(pframe, 1, &val8, &my_len);
 
-	/* report_detail = 2 */
-	if (prm->q.opt.bcn.rep_detail == 2) {
-		pframe = rtw_set_fixed_ie(pframe, pbss->IELength - 4,
-			pbss->IEs, &my_len); /* -4 remove FCS */
-		goto done;
-	}
-
 	/* report_detail = 1 */
 	/* all fixed lenght fields */
 	pframe = rtw_set_fixed_ie(pframe,
-		_FIXED_IE_LENGTH_, pbss->IEs, &my_len);
+		_FIXED_IE_LENGTH_, *ies, &my_len);
 
 	for (j = 0; j < prm->q.opt.bcn.opt_id_num; j++) {
 		switch (prm->q.opt.bcn.opt_id[j]) {
@@ -1178,9 +1243,11 @@ static u8 *rm_gen_bcn_detail_elem(_adapter *padapter, u8 *pframe,
 #if (RM_MORE_DBG_MSG)
 			RTW_INFO("RM: bcn_req_ssid\n");
 #endif
-			pframe = rtw_set_ie(pframe, _SSID_IE_,
-				pbss->Ssid.SsidLength,
-				pbss->Ssid.Ssid, &my_len);
+			ptr = rtw_get_ie(*ies + _FIXED_IE_LENGTH_, _SSID_IE_,
+				&len, *ie_len - _FIXED_IE_LENGTH_);
+
+			if (ptr)
+				pframe = rtw_set_ie(pframe, _SSID_IE_, len, ptr + 2, &my_len);
 			break;
 		case bcn_req_req:
 			if (prm->q.opt.bcn.req_start == NULL)
@@ -1191,8 +1258,8 @@ static u8 *rm_gen_bcn_detail_elem(_adapter *padapter, u8 *pframe,
 			for (k=0; k<prm->q.opt.bcn.req_len; k++) {
 				eid = prm->q.opt.bcn.req_start[k];
 
-				val8 = pbss->IELength - _FIXED_IE_LENGTH_;
-				ptr = rtw_get_ie(pbss->IEs + _FIXED_IE_LENGTH_,
+				val8 = *ie_len - _FIXED_IE_LENGTH_;
+				ptr = rtw_get_ie(*ies + _FIXED_IE_LENGTH_,
 					eid, &len, val8);
 
 				if (!ptr)
@@ -1234,7 +1301,6 @@ static u8 *rm_gen_bcn_detail_elem(_adapter *padapter, u8 *pframe,
 			break;
 		}
 	}
-done:
 	/*
 	 * update my length
 	 * content length does NOT include ID and LEN
@@ -1284,18 +1350,23 @@ u8 rm_bcn_req_cond_mach(struct rm_obj *prm, struct wlan_network *pnetwork)
 	return _FALSE;
 }
 
-static u8 *rm_gen_bcn_rep_ie (struct rm_obj *prm,
+static u8 *rm_gen_bcn_rep_ie (struct rm_obj *prm, u8 last,
 	u8 *pframe, struct wlan_network *pnetwork, unsigned int *fr_len)
 {
 	int snr, i = 0;
-	u8 val8, *plen;
+	u8 val8, *plen, *ies, frag_id = 0, more;
 	u16 val16;
-	u32 val32;
+	u32 val32, ie_len;
 	u64 val64;
 	unsigned int my_len;
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
+	u8 frag_bcn_idx[4] = {0x02, 0x2, 0x1, 0x0};
+	u8 last_bcn_ind[3] = {0xa4, 0x1, 0x0};
 
+	ies = pnetwork->network.IEs;
 
+	ie_len = pnetwork->network.IELength;
+more:
 	my_len = 0;
 	plen = pframe + 1;
 	pframe = rtw_set_fixed_ie(pframe, 7, &prm->p.e_id, &my_len);
@@ -1345,8 +1416,36 @@ static u8 *rm_gen_bcn_rep_ie (struct rm_obj *prm,
 	pframe = rtw_set_fixed_ie(pframe, 4, (u8 *)&val32, &my_len);
 
 	/* Generate Beacon detail */
-	pframe = rm_gen_bcn_detail_elem(padapter, pframe,
-		prm, pnetwork, &my_len);
+
+	/* Reporting Detail values
+	 * 0: No fixed length fields or elements
+	 * 1: All fixed length fields and any requested elements
+	 *    in the Request info element if present
+	 * 2: All fixed length fields and elements
+	 * 3-255: Reserved
+	 */
+	if (prm->q.opt.bcn.rep_detail == 1) {
+		pframe = rm_gen_bcn_detail_1_elem(padapter, pframe, frag_id,
+			prm, &ies, &ie_len, &my_len);
+
+	} else if (prm->q.opt.bcn.rep_detail == 2) {
+		pframe = rm_gen_bcn_detail_2_elem(padapter, pframe, frag_id,
+			prm, &ies, &ie_len, &my_len);
+
+		/* fragment id num */
+		more = (ie_len > 0);
+		val8 = more << 7 | frag_id;
+		frag_bcn_idx[3] = val8;
+
+		pframe = rtw_set_fixed_ie(pframe, sizeof(frag_bcn_idx), frag_bcn_idx, &my_len);
+
+		if (prm->q.opt.bcn.rep_last_bcn_ind) {
+			last_bcn_ind[2] = last;
+			pframe = rtw_set_fixed_ie(pframe,
+				sizeof(last_bcn_ind), last_bcn_ind, &my_len);
+		}
+	}
+
 	/*
 	* update my length
 	* content length does NOT include ID and LEN
@@ -1356,6 +1455,11 @@ static u8 *rm_gen_bcn_rep_ie (struct rm_obj *prm,
 
 	/* update length to caller */
 	*fr_len += my_len;
+
+	if (ie_len && prm->q.opt.bcn.rep_detail == 2 && frag_id < 3) {
+		frag_id++;
+		goto more;
+	}
 
 	return pframe;
 }
@@ -1458,14 +1562,15 @@ static int retrieve_scan_result(struct rm_obj *prm)
 	_irqL irqL;
 	_list *plist, *phead;
 	_queue *queue;
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct rtw_ieee80211_channel *pch_set;
 	struct wlan_network *pnetwork = NULL;
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
-	int i;
+	int i, j;
 	PWLAN_BSSID_EX pbss;
 	unsigned int matched_network;
 	int len, my_len;
+	u8 last = 0;
 	u8 buf_idx, *pbuf = NULL, *tmp_buf = NULL;
 
 
@@ -1473,8 +1578,6 @@ static int retrieve_scan_result(struct rm_obj *prm)
 	if (tmp_buf == NULL)
 		return 0;
 
-	my_len = 0;
-	buf_idx = 0;
 	matched_network = 0;
 	queue = &(pmlmepriv->scanned_queue);
 
@@ -1560,13 +1663,28 @@ static int retrieve_scan_result(struct rm_obj *prm)
 		/* Found a matched SSID */
 		matched_network++;
 
+
 		RTW_INFO("RM: ch %u Found %s bssid "MAC_FMT"\n",
 			pbss->Configuration.DSConfig, pbss->Ssid.Ssid,
 			MAC_ARG(pbss->MacAddress));
 
+		prm->ap[prm->ap_num++] = pnetwork;
+		if (prm->ap_num >= MAX_RM_AP_NUM)
+			break;
+next:
+		plist = get_next(plist);
+	} /* while() */
+
+	/* generate packet */
+	my_len = 0;
+	buf_idx = 0;
+	for (i = 0; i < prm->ap_num; i++) {
 		len = 0;
+		last = (i == (prm->ap_num - 1));
 		_rtw_memset(tmp_buf, 0, MAX_XMIT_EXTBUF_SZ);
-		rm_gen_bcn_rep_ie(prm, tmp_buf, pnetwork, &len);
+		pnetwork = prm->ap[i];
+		rm_gen_bcn_rep_ie(prm, last, tmp_buf, pnetwork, &len);
+		prm->ap[i] = NULL;
 new_packet:
 		if (my_len == 0) {
 			pbuf = rtw_malloc(MAX_XMIT_EXTBUF_SZ);
@@ -1585,19 +1703,25 @@ new_packet:
 
 			my_len = 0;
 			buf_idx++;
+
+			if (buf_idx >= MAX_RM_PKT_NUM) {
+				for (j = i; j < prm->ap_num; j++)
+					prm->ap[i] = NULL;
+				break;
+			}
+
 			goto new_packet;
 		}
-next:
-		plist = get_next(plist);
-	} /* while() */
+	}
+
 fail:
 	_exit_critical_bh(&(pmlmepriv->scanned_queue.lock), &irqL);
 
 	if (tmp_buf)
 		rtw_mfree(tmp_buf, MAX_XMIT_EXTBUF_SZ);
 
-	RTW_INFO("RM: Found %d matched %s\n", matched_network,
-		prm->q.opt.bcn.ssid.Ssid);
+	RTW_INFO("RM: Found %d matched %s (%d)\n", matched_network,
+		prm->q.opt.bcn.ssid.Ssid, buf_idx+1);
 
 	if (prm->buf[buf_idx].pbuf)
 		return buf_idx+1;
@@ -1609,7 +1733,7 @@ int issue_beacon_rep(struct rm_obj *prm)
 {
 	int i, my_len;
 	u8 *pframe;
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct pkt_attrib *pattr;
 	struct xmit_frame *pmgntframe;
 	struct xmit_priv *pxmitpriv = &(padapter->xmitpriv);
@@ -1658,7 +1782,7 @@ fail:
 /* neighbor request */
 int issue_nb_req(struct rm_obj *prm)
 {
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct sta_info *psta = prm->psta;
 	struct mlme_priv *pmlmepriv = &padapter->mlmepriv;
 	struct xmit_priv *pxmitpriv = &padapter->xmitpriv;
@@ -1731,7 +1855,7 @@ int issue_nb_req(struct rm_obj *prm)
 /* issue link measurement request */
 int issue_link_meas_req(struct rm_obj *prm)
 {
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct sta_info *psta = prm->psta;
 	struct xmit_priv *pxmitpriv = &padapter->xmitpriv;
 	struct xmit_frame *pmgntframe = NULL;
@@ -1780,7 +1904,7 @@ int issue_link_meas_rep(struct rm_obj *prm)
 	u8 val8;
 	u8 *pframe;
 	unsigned int my_len;
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct xmit_frame *pmgntframe;
 	struct pkt_attrib *pattr;
 	struct xmit_priv *pxmitpriv = &padapter->xmitpriv;
@@ -1871,12 +1995,7 @@ static u8 *rm_gen_bcn_req_s_elem(_adapter *padapter,
 	/*
 	 * opt ssid (0)
 	 */
-	l = MIN(32, (int)prm->q.opt.bcn.ssid.SsidLength);
-
-	if (l > 32)
-		RTW_ERR("RM: %s SSID len over size %d! skip it!\n",__func__, l);
-
-	if (l > 0 && l <= 32) {
+	if (prm->q.opt.bcn.ssid.SsidLength <= 32) {
 		/* Type */
 		val8 = bcn_req_ssid;
 		pframe = rtw_set_fixed_ie(pframe, 1,
@@ -1887,6 +2006,8 @@ static u8 *rm_gen_bcn_req_s_elem(_adapter *padapter,
 		/* Value */
 		pframe = rtw_set_fixed_ie(pframe, l,
 			prm->q.opt.bcn.ssid.Ssid, &my_len);
+	} else {
+		RTW_ERR("RM: %s SSID len over size %d! skip it!\n",__func__, l);
 	}
 
 	/*
@@ -2009,7 +2130,7 @@ int issue_radio_meas_req(struct rm_obj *prm)
 	int my_len, i;
 	struct xmit_frame *pmgntframe;
 	struct pkt_attrib *pattr;
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct xmit_priv *pxmitpriv = &padapter->xmitpriv;
 
 
@@ -2123,12 +2244,12 @@ int rm_radio_meas_report_cond(struct rm_obj *prm)
 
 int retrieve_radio_meas_result(struct rm_obj *prm)
 {
-	HAL_DATA_TYPE *hal_data = GET_HAL_DATA(prm->psta->padapter);
+	HAL_DATA_TYPE *hal_data = GET_HAL_DATA(prm->adapter);
 	int i, ch = -1;
 	u8 val8;
 
 
-	ch = rtw_chset_search_ch(adapter_to_chset(prm->psta->padapter),
+	ch = rtw_chset_search_ch(adapter_to_chset(prm->adapter),
 		prm->q.ch_num);
 
 	if ((ch == -1) || (ch >= MAX_CHANNEL_NUM)) {
@@ -2175,7 +2296,7 @@ int issue_radio_meas_rep(struct rm_obj *prm)
 	u16 val16;
 	u64 val64;
 	unsigned int my_len;
-	_adapter *padapter = prm->psta->padapter;
+	_adapter *padapter = prm->adapter;
 	struct xmit_frame *pmgntframe;
 	struct pkt_attrib *pattr;
 	struct xmit_priv *pxmitpriv = &(padapter->xmitpriv);
@@ -2556,6 +2677,7 @@ int rm_send_bcn_reqs(_adapter *padapter, u8 *sta_addr, u8 op_class, u8 ch,
 	}
 
 	prm->psta = psta;
+	prm->adapter = padapter;
 	prm->q.meas_dur = measure_duration;
 
 	/* Figure 8-104 Measurement Requested format */
@@ -2644,6 +2766,7 @@ static void rm_dbg_add_meas(_adapter *padapter, char *s)
 	}
 
         prmpriv->prm_sel = prm;
+	prm->adapter = padapter;
 
 	pact = strstr(s, "act");
 	if (rm_dbg_modify_meas(padapter, s) == _FAIL) {
